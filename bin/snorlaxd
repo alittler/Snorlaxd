@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# filebot-sort.sh — Modular Media Management & FileBot Pipeline Wizard
+# snorlaxd — Modular Media Management & FileBot Pipeline Wizard
 # Host: AndrewNAS (/mnt/Media/Torrents)
 # ==============================================================================
 
@@ -18,7 +18,7 @@ CONFIG_MD5_FILE="${SYS_DIR}/config.md5"
 EXCLUDE_LIST="${SYS_DIR}/exclude-list.txt"
 FILEBOT_EXCLUDES="${SYS_DIR}/filebot-excludes.txt"
 AMC_LOG="${SYS_DIR}/filebot_amc.log"
-SORT_LOG="${SYS_DIR}/filebot-sort.log"
+SORT_LOG="${SYS_DIR}/snorlaxd.log"
 WATCHER_LOG="${SYS_DIR}/watcher.log"
 
 MOUNTS_MODULE="${SYS_DIR}/mounts-module.sh"
@@ -26,7 +26,7 @@ QBT_MODULE="${SYS_DIR}/qbt-module.sh"
 BACKUP_MODULE="${SYS_DIR}/backup-module.sh"
 BACKUP_ENGINE="${SYS_DIR}/backup-engine.sh"
 SUB_SCANNER="${SYS_DIR}/sub_scanner.py"
-UNDO_SCRIPT="${SYS_DIR}/filebot-sort-undo_renames.sh"
+UNDO_SCRIPT="${SYS_DIR}/undo_renames.sh"
 
 # ==============================================================================
 # COLORS & UI HELPERS
@@ -697,7 +697,7 @@ main_menu() {
         echo -e "   ${CY}[02]${N} Run Live Sort (standard sort respecting excludes)"
         echo -e "   ${CY}[03]${N} Run Live Sort (Force / Skip Excludes)"
         echo -e "   ${CY}[04]${N} Audit & Fetch Missing Subtitles (runs sub_scanner.py)"
-        echo -e "   ${CY}[05]${N} Undo Previous FileBot Rename (runs filebot-sort-undo_renames.sh)"
+        echo -e "   ${CY}[05]${N} Undo Previous FileBot Rename (runs undo_renames.sh)"
         blank
         echo -e "  ${WH}QBITTORRENT & MEDIA SERVER CONTROLS${N}"
         echo -e "   ${CY}[06]${N} Monitor Active qBittorrent Downloads"

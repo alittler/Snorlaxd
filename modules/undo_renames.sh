@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#   filebot-sort-undo_renames.sh
+#   undo_renames.sh
 #   [Placeholder] TMDb Folder Tagging Undo Rollback Script
 # ============================================================
 echo "No folder renames have been recorded for rollback yet."

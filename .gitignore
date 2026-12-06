@@ -1,11 +1,3 @@
-.filebot-sort/config.env
-.filebot-sort/config.md5
-.filebot-sort/*.log
-.filebot-sort/backup/
-.filebot-sort/exclude-list.txt
-.filebot-sort/filebot-excludes.txt
-.filebot-sort/filebot-sort-subtitles.txt
-.filebot-sort/bbb-test-excludes.txt
 config.env
 *.log
 *.bak

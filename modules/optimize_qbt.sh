@@ -24,7 +24,7 @@ curl -s -b "$COOKIE_JAR" "${QBT_HOST}/api/v2/app/preferences" | jq '{
 
 echo -e "\n=== 3. Pushing mixed update payload via API ==="
 # We are changing max_active_downloads to 7 (from 5) and testing autorun fields
-JSON_PAYLOAD='{"max_active_downloads":7,"save_path":"/mnt/Media/Torrents/finished","autorun_enabled":true,"autorun_program":"/mnt/Media/Torrents/filebot-sort.sh run \"%F\""}'
+JSON_PAYLOAD='{"max_active_downloads":7,"save_path":"/mnt/Media/Torrents/finished","autorun_enabled":true,"autorun_program":"/usr/local/bin/snorlaxd run \"%F\""}'
 
 http_code=$(curl -s -o /dev/null -w "%{http_code}" -b "$COOKIE_JAR" \
     -H "Referer: ${QBT_HOST}" \
