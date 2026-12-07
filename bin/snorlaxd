@@ -665,6 +665,128 @@ menu_config_backups() {
     done
 }
 
+set_auto_updates() {
+    local value="$1"
+    local temp_file
+    temp_file=$(mktemp "${ENV_FILE}.tmp.XXXXXX")
+    if ! awk -v key="SNORLAXD_AUTO_UPDATE" -v value="$value" '
+        BEGIN { found = 0 }
+        $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+            if (!found) print key "=\"" value "\""
+            found = 1
+            next
+        }
+        { print }
+        END {
+            if (!found) print key "=\"" value "\""
+        }
+    ' "$ENV_FILE" > "$temp_file"; then
+        rm -f "$temp_file"
+        fail "Could not update SNORLAXD_AUTO_UPDATE in ${ENV_FILE}."
+        return 1
+    fi
+    chmod 0600 "$temp_file"
+    if ((EUID == 0)) && ! chown --reference="$ENV_FILE" "$temp_file"; then
+        rm -f "$temp_file"
+        fail "Could not preserve config.env ownership."
+        return 1
+    fi
+    if ! mv -f -- "$temp_file" "$ENV_FILE"; then
+        rm -f "$temp_file"
+        fail "Could not save update settings to ${ENV_FILE}."
+        return 1
+    fi
+    load_env
+}
+
+run_admin_command() {
+    if ((EUID == 0)); then
+        "$@"
+    else
+        sudo -A "$@"
+    fi
+}
+
+run_update_now() {
+    local scope="$1"
+    local update_command=(/usr/local/bin/snorlaxd-update --force)
+    case "$scope" in
+        snorlaxd) update_command+=(--snorlaxd-only) ;;
+        linux) update_command+=(--linux-only) ;;
+        both) update_command+=(--both) ;;
+        *) fail "Unknown update scope: ${scope}"; return 1 ;;
+    esac
+
+    section_header "WIZARD  //  FORCED SOFTWARE UPDATE"
+    if [[ "$scope" != "snorlaxd" ]]; then
+        printf "   ${YE}This runs apt-get upgrade. Linux services may restart, but Snorlaxd will not reboot the server. Continue? (y/n):${N} "
+        read -r confirm_update
+        [[ "$confirm_update" =~ ^[Yy]$ ]] || return 0
+    fi
+
+    if ! run_admin_command "${update_command[@]}"; then
+        fail "Update command failed. Review the update log for details."
+    fi
+    pause
+}
+
+menu_updates() {
+    while true; do
+        print_header
+        echo -e "  ${WH}13. SOFTWARE UPDATES${N}"
+        divider
+        local auto_value="${SNORLAXD_AUTO_UPDATE:-true}"
+        auto_value="$(printf '%s' "$auto_value" | tr '[:upper:]' '[:lower:]')"
+        if [[ "$auto_value" == "true" || "$auto_value" == "1" || "$auto_value" == "yes" ]]; then
+            echo -e "   • Daily Snorlaxd updates: ${GR}ENABLED${N}"
+        else
+            echo -e "   • Daily Snorlaxd updates: ${RE}DISABLED${N}"
+        fi
+        echo -e "   ${CY}[1]${N} Force Snorlaxd update now"
+        echo -e "   ${CY}[2]${N} Force Linux package updates now"
+        echo -e "   ${CY}[3]${N} Force both updates now"
+        echo -e "   ${CY}[4]${N} Toggle daily Snorlaxd auto-updates"
+        echo -e "   ${CY}[5]${N} View recent update log"
+        echo -e "   ${DI}[0] Back to Main Menu${N}"
+        divider
+        printf "   ${WH}SELECT OPTION:${N} "
+        read -r update_choice
+        blank
+
+        case "$update_choice" in
+            1) run_update_now snorlaxd ;;
+            2) run_update_now linux ;;
+            3) run_update_now both ;;
+            4)
+                if [[ "$auto_value" == "true" || "$auto_value" == "1" || "$auto_value" == "yes" ]]; then
+                    if set_auto_updates false; then
+                        if run_admin_command systemctl disable --now snorlaxd-update.timer; then
+                            ok "Daily Snorlaxd updates disabled."
+                        else
+                            fail "Setting saved, but could not disable snorlaxd-update.timer."
+                        fi
+                    fi
+                else
+                    if set_auto_updates true; then
+                        if run_admin_command systemctl enable --now snorlaxd-update.timer; then
+                            ok "Daily Snorlaxd updates enabled."
+                        else
+                            fail "Setting saved, but could not enable snorlaxd-update.timer."
+                        fi
+                    fi
+                fi
+                pause
+                ;;
+            5)
+                run_admin_command journalctl -u snorlaxd-update.service -n 40 --no-pager
+                pause
+                ;;
+            0|"") return 0 ;;
+            *) warn "Invalid selection." ; sleep 1 ;;
+        esac
+    done
+}
+
 # ==============================================================================
 # MAIN MENU & CLI ENTRYPOINT
 # ==============================================================================
@@ -687,6 +809,7 @@ main_menu() {
         echo -e "   ${CY}[10]${N} Services, Mounts & Daemons (Enable / Repair) ${YE}>>${N}"
         echo -e "   ${CY}[11]${N} Diagnostics, Simulations & Test Suite ${YE}>>${N}"
         echo -e "   ${CY}[12]${N} Configuration & Backups ${YE}>>${N}"
+        echo -e "   ${CY}[13]${N} Software Updates ${YE}>>${N}"
         divider
         echo -e "   ${DI}[00] Exit${N}   ${CY}[RR] Restart${N}"
         blank
@@ -728,6 +851,7 @@ main_menu() {
             10)   menu_services_mounts ;;
             11)   menu_diagnostics_tests ;;
             12)   menu_config_backups ;;
+            13)   menu_updates ;;
             r|R|rr|RR)
                 ok "Restarting FileBot Media Pipeline Wizard..."
                 exec bash "$SCRIPT_PATH"

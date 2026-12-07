@@ -2,6 +2,7 @@
 set -euo pipefail
 
 readonly ARCHIVE_URL="https://codeload.github.com/alittler/Snorlaxd/tar.gz/refs/heads/main"
+readonly VERSION_API_URL="https://api.github.com/repos/alittler/Snorlaxd/commits/main"
 
 INSTALL_DIR="${SNORLAXD_INSTALL_DIR:-/opt/snorlaxd}"
 STATE_DIR="${SNORLAXD_STATE_DIR:-/var/lib/snorlaxd}"
@@ -81,9 +82,9 @@ if [[ -z "$SOURCE_DIR" ]]; then
     SOURCE_DIR="$TEMP_DIR/source"
 fi
 
-required_files=(bin/snorlaxd config.env.example)
+required_files=(bin/snorlaxd bin/snorlaxd-update config.env.example)
 if ((INSTALL_SERVICE)); then
-    required_files+=(systemd/snorlaxd.service)
+    required_files+=(systemd/snorlaxd.service systemd/snorlaxd-update.service systemd/snorlaxd-update.timer)
 fi
 for required_file in "${required_files[@]}"; do
     if [[ ! -f "$SOURCE_DIR/$required_file" ]]; then
@@ -92,18 +93,32 @@ for required_file in "${required_files[@]}"; do
     fi
 done
 
-if [[ "$INSTALL_DIR" == "$STATE_DIR" ]]; then
-    echo "Install and state directories must be separate." >&2
-    exit 1
-fi
-
 [[ "$(uname -s)" == "Linux" ]] || { echo "Snorlaxd installation requires Linux." >&2; exit 1; }
-for required_command in install id realpath; do
+for required_command in install id realpath curl; do
     command -v "$required_command" >/dev/null 2>&1 || {
         echo "Required command is missing: $required_command" >&2
         exit 1
     }
 done
+
+if command -v git >/dev/null 2>&1 && git -C "$SOURCE_DIR" rev-parse --verify HEAD >/dev/null 2>&1 &&
+    [[ -z "$(git -C "$SOURCE_DIR" status --porcelain)" ]]; then
+    SOURCE_VERSION="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
+else
+    SOURCE_VERSION="$(curl -fsSL --retry 2 --connect-timeout 10 \
+        -H "Accept: application/vnd.github+json" "$VERSION_API_URL" |
+        sed -nE 's/^[[:space:]]*"sha": "([[:xdigit:]]{40})",?$/\1/p' |
+        head -n 1)"
+fi
+if [[ ! "$SOURCE_VERSION" =~ ^[[:xdigit:]]{40}$ ]]; then
+    echo "Could not determine the Snorlaxd source version from GitHub." >&2
+    exit 1
+fi
+
+if [[ "$INSTALL_DIR" == "$STATE_DIR" ]]; then
+    echo "Install and state directories must be separate." >&2
+    exit 1
+fi
 
 run_privileged() {
     if ((EUID == 0)); then
@@ -181,6 +196,7 @@ echo "Installing shared application files to $INSTALL_DIR"
 echo "Keeping host-specific files in $STATE_DIR"
 run_privileged install -d -m 0755 "$INSTALL_DIR/bin" "$INSTALL_DIR/modules" "$BIN_DIR"
 run_privileged install -m 0755 "$SOURCE_DIR/bin/snorlaxd" "$INSTALL_DIR/bin/snorlaxd"
+run_privileged install -m 0755 "$SOURCE_DIR/bin/snorlaxd-update" "$INSTALL_DIR/bin/snorlaxd-update"
 for source_file in "$SOURCE_DIR"/modules/*.sh "$SOURCE_DIR"/modules/*.py; do
     [[ -f "$source_file" ]] || continue
     mode=0644
@@ -202,12 +218,27 @@ else
     echo "Preserved existing $STATE_DIR/config.env"
 fi
 run_privileged chmod 0600 "$STATE_DIR/config.env"
+if ! run_privileged grep -q '^SNORLAXD_AUTO_UPDATE=' "$STATE_DIR/config.env"; then
+    printf '\nSNORLAXD_AUTO_UPDATE="true"\n' | run_privileged tee -a "$STATE_DIR/config.env" >/dev/null
+fi
+run_privileged chmod 0600 "$STATE_DIR/config.env"
+
+version_file="$(mktemp)"
+printf '%s\n' "$SOURCE_VERSION" > "$version_file"
+run_privileged install -m 0644 "$version_file" "$INSTALL_DIR/VERSION"
+rm -f "$version_file"
 
 wrapper_file="$(mktemp)"
 printf '#!/usr/bin/env bash\nexport SNORLAXD_STATE_DIR=%q\nexec %q "$@"\n' \
     "$STATE_DIR" "$INSTALL_DIR/bin/snorlaxd" > "$wrapper_file"
 run_privileged install -m 0755 "$wrapper_file" "$BIN_DIR/snorlaxd"
 rm -f "$wrapper_file"
+
+update_wrapper="$(mktemp)"
+printf '#!/usr/bin/env bash\nexport SNORLAXD_STATE_DIR=%q\nexport SNORLAXD_INSTALL_DIR=%q\nexec %q "$@"\n' \
+    "$STATE_DIR" "$INSTALL_DIR" "$INSTALL_DIR/bin/snorlaxd-update" > "$update_wrapper"
+run_privileged install -m 0755 "$update_wrapper" "$BIN_DIR/snorlaxd-update"
+rm -f "$update_wrapper"
 
 if ((INSTALL_SERVICE)); then
     service_file="$(mktemp)"
@@ -216,14 +247,29 @@ if ((INSTALL_SERVICE)); then
         "$SOURCE_DIR/systemd/snorlaxd.service" > "$service_file"
     run_privileged install -m 0644 "$service_file" /etc/systemd/system/snorlaxd.service
     rm -f "$service_file"
+    run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-update.service" \
+        /etc/systemd/system/snorlaxd-update.service
+    run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-update.timer" \
+        /etc/systemd/system/snorlaxd-update.timer
     run_privileged systemctl daemon-reload
     run_privileged systemctl enable snorlaxd.service
+    auto_update_value="$(sed -n 's/^[[:space:]]*SNORLAXD_AUTO_UPDATE[[:space:]]*=[[:space:]]*//p' "$STATE_DIR/config.env" | tail -n 1)"
+    auto_update_value="${auto_update_value%\"}"
+    auto_update_value="${auto_update_value#\"}"
+    auto_update_value="${auto_update_value%\'}"
+    auto_update_value="${auto_update_value#\'}"
+    auto_update_value="$(printf '%s' "$auto_update_value" | tr '[:upper:]' '[:lower:]')"
+    case "$auto_update_value" in
+        true|yes|1) run_privileged systemctl enable --now snorlaxd-update.timer ;;
+        *) run_privileged systemctl disable --now snorlaxd-update.timer ;;
+    esac
 fi
 
 echo
 echo "Installation complete."
 echo "Review the server-specific settings in $STATE_DIR/config.env before starting Snorlaxd."
 if ((INSTALL_SERVICE)); then
+    echo "Daily Snorlaxd updates follow SNORLAXD_AUTO_UPDATE in $STATE_DIR/config.env."
     echo "Start or restart the service with: sudo systemctl restart snorlaxd.service"
 else
     echo "Run with: $BIN_DIR/snorlaxd"

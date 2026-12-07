@@ -18,12 +18,27 @@ permissions. If `inotifywait` is missing, it runs `apt-get update` and installs
 `inotify-tools` on Debian/Ubuntu before configuring the systemd service. The
 watcher checks for `inotifywait` again when it starts. Other Linux distributions
 need `inotify-tools` installed with their package manager. The installer enables
-the systemd service, but does not start it automatically.
+the systemd service, but does not start it automatically. Daily Snorlaxd
+update checks are enabled by default; Linux package upgrades are not automatic.
 
 Install other runtime tools separately as needed: FileBot for sorting, `curl`
 and `jq` for qBittorrent/media-server API actions, and Python 3 with `requests`
 and `ffprobe` for subtitle audits. The installer reports missing optional
 tools; it does not install those packages or FileBot.
+
+## Updates and notifications
+
+The main menu's **Software Updates** section lets you force an update of
+Snorlaxd, Linux packages, or both, and toggle daily Snorlaxd auto-updates. The
+daily systemd timer checks GitHub and installs Snorlaxd changes only. Linux
+updates use `apt-get upgrade` when explicitly requested; the updater does not
+reboot the server. OS package updates currently require an apt-based Linux
+distribution.
+
+Set `NTFY_TOPIC` in `/var/lib/snorlaxd/config.env` to receive NTFY messages when
+updates are installed or an update run fails. Set `NTFY_SERVER` to use a
+self-hosted NTFY server. No message is sent for a daily check when Snorlaxd is
+already current.
 
 Review `/var/lib/snorlaxd/config.env` and set server-specific paths and API
 credentials before starting the service:

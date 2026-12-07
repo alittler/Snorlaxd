@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for Snorlaxd updates
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/snorlaxd-update --automatic --snorlaxd-only

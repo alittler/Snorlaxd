@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly REPOSITORY="alittler/Snorlaxd"
+readonly API_URL="https://api.github.com/repos/${REPOSITORY}/commits/main"
+readonly RAW_INSTALLER_URL="https://raw.githubusercontent.com/${REPOSITORY}/main/install.sh"
+
+APP_INSTALL_DIR="${SNORLAXD_INSTALL_DIR:-/opt/snorlaxd}"
+APP_STATE_DIR="${SNORLAXD_STATE_DIR:-/var/lib/snorlaxd}"
+SCOPE="snorlaxd"
+AUTOMATIC=0
+FORCE=0
+UPDATED=0
+TEMP_DIR=""
+
+usage() {
+    cat <<'USAGE'
+Usage: snorlaxd-update [--automatic] [--force] [--snorlaxd-only|--linux-only|--both]
+
+Automatic runs honor SNORLAXD_AUTO_UPDATE in config.env and are restricted to
+Snorlaxd updates. Manual runs require root; the default scope is Snorlaxd only.
+Use --force to reinstall it even when its commit is already installed.
+USAGE
+}
+
+while (($#)); do
+    case "$1" in
+        --automatic) AUTOMATIC=1 ;;
+        --force) FORCE=1 ;;
+        --snorlaxd-only) SCOPE="snorlaxd" ;;
+        --linux-only) SCOPE="linux" ;;
+        --both) SCOPE="both" ;;
+        --help|-h) usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [[ -f "$APP_STATE_DIR/config.env" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$APP_STATE_DIR/config.env"
+    set +a
+fi
+
+AUTO_UPDATE_VALUE="${SNORLAXD_AUTO_UPDATE:-true}"
+AUTO_UPDATE_VALUE="$(printf '%s' "$AUTO_UPDATE_VALUE" | tr '[:upper:]' '[:lower:]')"
+if ((AUTOMATIC)) && [[ "$SCOPE" != "snorlaxd" ]]; then
+    echo "Automatic runs are restricted to Snorlaxd updates." >&2
+    exit 2
+fi
+if ((AUTOMATIC)) && [[ "$AUTO_UPDATE_VALUE" != "true" && "$AUTO_UPDATE_VALUE" != "1" && "$AUTO_UPDATE_VALUE" != "yes" ]]; then
+    echo "Automatic Snorlaxd updates are disabled."
+    exit 0
+fi
+
+if ((EUID != 0)); then
+    echo "Run updates with sudo." >&2
+    exit 1
+fi
+
+send_notification() {
+    local message="$1"
+    local topic="${NTFY_TOPIC:-}"
+    [[ -n "$topic" ]] || return 0
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "Warning: curl is unavailable; cannot send NTFY notification." >&2
+        return 0
+    fi
+
+    local server="${NTFY_SERVER:-https://ntfy.sh}"
+    if ! curl -fsS --max-time 15 \
+        -H "Title: Snorlaxd updates" \
+        -H "Tags: package" \
+        --data-binary "$message" \
+        "${server%/}/${topic}" >/dev/null; then
+        echo "Warning: NTFY notification failed." >&2
+    fi
+}
+
+on_exit() {
+    local status=$?
+    if [[ -n "$TEMP_DIR" && -d "$TEMP_DIR" ]]; then
+        rm -rf -- "$TEMP_DIR"
+    fi
+    if ((status != 0)); then
+        send_notification "Update job failed (exit ${status}). Check its output or journalctl -u snorlaxd-update.service."
+    fi
+}
+trap on_exit EXIT
+
+fetch_latest_version() {
+    local version
+    version=$(curl -fsSL --retry 2 --connect-timeout 10 \
+        -H "Accept: application/vnd.github+json" "$API_URL" |
+        sed -nE 's/^[[:space:]]*"sha": "([[:xdigit:]]{40})",?$/\1/p' |
+        head -n 1)
+    if [[ ! "$version" =~ ^[[:xdigit:]]{40}$ ]]; then
+        echo "Could not read the latest Snorlaxd commit from GitHub." >&2
+        return 1
+    fi
+    printf '%s' "$version"
+}
+
+update_snorlaxd() {
+    command -v curl >/dev/null 2>&1 || { echo "curl is required for Snorlaxd updates." >&2; return 1; }
+    local current_version="unknown"
+    local version_file="${APP_INSTALL_DIR}/VERSION"
+    [[ -f "$version_file" ]] && current_version="$(<"$version_file")"
+
+    local latest_version
+    latest_version=$(fetch_latest_version)
+    if [[ "$current_version" == "$latest_version" && "$FORCE" -eq 0 ]]; then
+        echo "Snorlaxd is already current (${latest_version:0:12})."
+        return 0
+    fi
+
+    local service_user
+    service_user=$(stat -c '%U' "$APP_STATE_DIR")
+    [[ -n "$service_user" && "$service_user" != "UNKNOWN" ]] || {
+        echo "Could not determine the Snorlaxd service account from $APP_STATE_DIR." >&2
+        return 1
+    }
+
+    TEMP_DIR=$(mktemp -d)
+    curl -fsSL --retry 2 --connect-timeout 10 "$RAW_INSTALLER_URL" -o "${TEMP_DIR}/install.sh"
+    bash "${TEMP_DIR}/install.sh" \
+        --install-dir "$APP_INSTALL_DIR" \
+        --state-dir "$APP_STATE_DIR" \
+        --user "$service_user"
+    rm -rf -- "$TEMP_DIR"
+    TEMP_DIR=""
+
+    UPDATED=1
+    echo "Snorlaxd installed at commit $(<"$version_file")."
+}
+
+update_linux_packages() {
+    command -v apt-get >/dev/null 2>&1 || {
+        echo "Automatic Linux updates currently support apt-based systems only." >&2
+        return 1
+    }
+
+    echo "Refreshing apt package lists..."
+    apt-get update
+    local package_count
+    package_count=$(DEBIAN_FRONTEND=noninteractive apt-get -s upgrade |
+        awk '$1 == "Inst" { count++ } END { print count+0 }')
+
+    if [[ "$package_count" -eq 0 ]]; then
+        echo "Linux packages are already current."
+        return 0
+    fi
+
+    echo "Installing updates for ${package_count} Linux package(s)..."
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
+    LINUX_UPDATED="$package_count"
+}
+
+LINUX_UPDATED=0
+case "$SCOPE" in
+    snorlaxd|both) update_snorlaxd ;;
+esac
+case "$SCOPE" in
+    linux|both) update_linux_packages ;;
+esac
+
+if ((UPDATED)); then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl try-restart snorlaxd.service
+    fi
+    send_notification "Snorlaxd updated to commit $(<"${APP_INSTALL_DIR}/VERSION")."
+fi
+if ((LINUX_UPDATED > 0)); then
+    if [[ -f /var/run/reboot-required ]]; then
+        send_notification "Linux package updates installed: ${LINUX_UPDATED}. A reboot is required; Snorlaxd will not reboot the server."
+    else
+        send_notification "Linux package updates installed: ${LINUX_UPDATED}. No reboot is currently flagged."
+    fi
+fi
+
+if ((UPDATED == 0 && LINUX_UPDATED == 0)); then
+    echo "No updates were installed."
+fi

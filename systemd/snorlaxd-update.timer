@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Snorlaxd update check
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=snorlaxd-update.service
+
+[Install]
+WantedBy=timers.target
