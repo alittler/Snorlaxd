@@ -253,7 +253,8 @@ show_main_header() {
         *) linux_package_color="$RE" ;;
     esac
 
-    local -a row_labels=("Target Host") row_values=("$qbt_display") row_colors=("$CY")
+    local -a row_labels=("    cd /Users/alittler/Developer/Snorlaxd
+    ./preview.sh") row_values=("$qbt_display") row_colors=("$CY")
     if [[ -n "$discovery_error" ]]; then
         row_labels+=("Mount discovery")
         row_values+=("$discovery_error")
@@ -848,6 +849,7 @@ toggle_auto_updates() {
 run_update_now() {
     local scope="$1"
     local update_command=(/usr/local/bin/snorlaxd-update --force)
+    local background_choice="" update_unit=""
     case "$scope" in
         snorlaxd) update_command+=(--snorlaxd-only) ;;
         linux) update_command+=(--linux-only) ;;
@@ -860,6 +862,31 @@ run_update_now() {
         printf "   ${YE}This runs apt-get upgrade. Linux services may restart, but Snorlaxd will not reboot the server. Continue? (y/n):${N} "
         read -r confirm_update
         [[ "$confirm_update" =~ ^[Yy]$ ]] || return 0
+
+        printf "   Run this update in the background so you can close Terminal? (y/N): "
+        read -r background_choice
+        if [[ "$background_choice" =~ ^[Yy]$ ]]; then
+            if ! command -v systemd-run >/dev/null 2>&1; then
+                fail "Background updates require systemd-run; choose foreground mode instead."
+                pause
+                return 1
+            fi
+
+            update_unit="snorlaxd-update-${scope}-$(date +%Y%m%d%H%M%S)-$$"
+            if run_admin_command systemd-run --system --no-block --collect \
+                --unit="$update_unit" \
+                --description="Snorlaxd ${scope} update" \
+                "${update_command[@]}"; then
+                ok "Started background update as ${update_unit}. It is safe to close Terminal."
+                info "Follow its output with: sudo journalctl -fu ${update_unit}"
+            else
+                fail "Could not start the background update."
+                pause
+                return 1
+            fi
+            pause
+            return 0
+        fi
     fi
 
     if ! run_admin_command "${update_command[@]}"; then
@@ -942,7 +969,11 @@ main_menu() {
         elif [[ "$LINUX_PACKAGE_UPDATE_STATUS" == "Up to date" ]]; then
             update_count="0"
         fi
-        echo -e "   ${CY}[12]${N} Software Updates (${YE}${update_count} Linux updates${N}) ${YE}>>${N}"
+        local update_count_suffix=""
+        if [[ "$update_count" != "0" ]]; then
+            update_count_suffix=" (${YE}${update_count} Linux updates${N})"
+        fi
+        echo -e "   ${CY}[12]${N} Software Updates${update_count_suffix} ${YE}>>${N}"
         divider
         echo -e "   ${DI}[00] Exit${N}   ${CY}[RR] Restart${N}"
         blank
