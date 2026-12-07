@@ -11,14 +11,16 @@ SCOPE="snorlaxd"
 AUTOMATIC=0
 FORCE=0
 UPDATED=0
+CHECK_ONLY=0
 TEMP_DIR=""
 
 usage() {
     cat <<'USAGE'
-Usage: snorlaxd-update [--automatic] [--force] [--snorlaxd-only|--linux-only|--both]
+Usage: snorlaxd-update [--automatic] [--check-only] [--force] [--snorlaxd-only|--linux-only|--both]
 
 Automatic runs honor SNORLAXD_AUTO_UPDATE in config.env and are restricted to
-Snorlaxd updates. Manual runs require root; the default scope is Snorlaxd only.
+Snorlaxd updates. --check-only reports GitHub status without installing.
+Manual runs require root; the default scope is Snorlaxd only.
 Use --force to reinstall it even when its commit is already installed.
 USAGE
 }
@@ -26,6 +28,7 @@ USAGE
 while (($#)); do
     case "$1" in
         --automatic) AUTOMATIC=1 ;;
+        --check-only) CHECK_ONLY=1 ;;
         --force) FORCE=1 ;;
         --snorlaxd-only) SCOPE="snorlaxd" ;;
         --linux-only) SCOPE="linux" ;;
@@ -49,12 +52,20 @@ if ((AUTOMATIC)) && [[ "$SCOPE" != "snorlaxd" ]]; then
     echo "Automatic runs are restricted to Snorlaxd updates." >&2
     exit 2
 fi
+if ((CHECK_ONLY && FORCE)); then
+    echo "--check-only cannot be combined with --force." >&2
+    exit 2
+fi
+if ((CHECK_ONLY)) && [[ "$SCOPE" != "snorlaxd" ]]; then
+    echo "--check-only is limited to Snorlaxd version checks." >&2
+    exit 2
+fi
 if ((AUTOMATIC)) && [[ "$AUTO_UPDATE_VALUE" != "true" && "$AUTO_UPDATE_VALUE" != "1" && "$AUTO_UPDATE_VALUE" != "yes" ]]; then
     echo "Automatic Snorlaxd updates are disabled."
     exit 0
 fi
 
-if ((EUID != 0)); then
+if ((EUID != 0 && !CHECK_ONLY)); then
     echo "Run updates with sudo." >&2
     exit 1
 fi
@@ -110,6 +121,15 @@ update_snorlaxd() {
 
     local latest_version
     latest_version=$(fetch_latest_version)
+    if ((CHECK_ONLY)); then
+        if [[ "$current_version" == "$latest_version" ]]; then
+            echo "Snorlaxd is current (${latest_version:0:12})."
+        else
+            echo "Snorlaxd update available: installed ${current_version:0:12}, latest ${latest_version:0:12}."
+            send_notification "Snorlaxd update available: installed ${current_version:0:12}, latest ${latest_version:0:12}. Use the Software Updates menu to install it."
+        fi
+        return 0
+    fi
     if [[ "$current_version" == "$latest_version" && "$FORCE" -eq 0 ]]; then
         echo "Snorlaxd is already current (${latest_version:0:12})."
         return 0
@@ -179,6 +199,6 @@ if ((LINUX_UPDATED > 0)); then
     fi
 fi
 
-if ((UPDATED == 0 && LINUX_UPDATED == 0)); then
+if ((CHECK_ONLY == 0 && UPDATED == 0 && LINUX_UPDATED == 0)); then
     echo "No updates were installed."
 fi

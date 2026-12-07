@@ -703,7 +703,7 @@ run_admin_command() {
     if ((EUID == 0)); then
         "$@"
     else
-        sudo -A "$@"
+        sudo "$@"
     fi
 }
 
@@ -747,6 +747,7 @@ menu_updates() {
         echo -e "   ${CY}[3]${N} Force both updates now"
         echo -e "   ${CY}[4]${N} Toggle daily Snorlaxd auto-updates"
         echo -e "   ${CY}[5]${N} View recent update log"
+        echo -e "   ${CY}[6]${N} Check GitHub version now (no install)"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         printf "   ${WH}SELECT OPTION:${N} "
@@ -778,7 +779,13 @@ menu_updates() {
                 pause
                 ;;
             5)
-                run_admin_command journalctl -u snorlaxd-update.service -n 40 --no-pager
+                run_admin_command journalctl -u snorlaxd-update.service -u snorlaxd-update-check.service -n 40 --no-pager
+                pause
+                ;;
+            6)
+                if ! run_admin_command /usr/local/bin/snorlaxd-update --check-only --snorlaxd-only; then
+                    fail "Could not check the GitHub version."
+                fi
                 pause
                 ;;
             0|"") return 0 ;;

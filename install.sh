@@ -84,7 +84,7 @@ fi
 
 required_files=(bin/snorlaxd bin/snorlaxd-update config.env.example)
 if ((INSTALL_SERVICE)); then
-    required_files+=(systemd/snorlaxd.service systemd/snorlaxd-update.service systemd/snorlaxd-update.timer)
+    required_files+=(systemd/snorlaxd.service systemd/snorlaxd-update.service systemd/snorlaxd-update.timer systemd/snorlaxd-update-check.service)
 fi
 for required_file in "${required_files[@]}"; do
     if [[ ! -f "$SOURCE_DIR/$required_file" ]]; then
@@ -128,7 +128,7 @@ run_privileged() {
             echo "sudo is required to install into the selected system directories." >&2
             return 1
         }
-        sudo -A "$@"
+        sudo "$@"
     fi
 }
 
@@ -137,7 +137,7 @@ if ((EUID != 0)); then
         echo "Run as root or install sudo to write system directories." >&2
         exit 1
     }
-    sudo -A -v
+    sudo -v
 fi
 
 if ((INSTALL_SERVICE)); then
@@ -251,8 +251,11 @@ if ((INSTALL_SERVICE)); then
         /etc/systemd/system/snorlaxd-update.service
     run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-update.timer" \
         /etc/systemd/system/snorlaxd-update.timer
+    run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-update-check.service" \
+        /etc/systemd/system/snorlaxd-update-check.service
     run_privileged systemctl daemon-reload
     run_privileged systemctl enable snorlaxd.service
+    run_privileged systemctl enable snorlaxd-update-check.service
     auto_update_value="$(sed -n 's/^[[:space:]]*SNORLAXD_AUTO_UPDATE[[:space:]]*=[[:space:]]*//p' "$STATE_DIR/config.env" | tail -n 1)"
     auto_update_value="${auto_update_value%\"}"
     auto_update_value="${auto_update_value#\"}"

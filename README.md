@@ -33,7 +33,9 @@ Snorlaxd, Linux packages, or both, and toggle daily Snorlaxd auto-updates. The
 daily systemd timer checks GitHub and installs Snorlaxd changes only. Linux
 updates use `apt-get upgrade` when explicitly requested; the updater does not
 reboot the server. OS package updates currently require an apt-based Linux
-distribution.
+distribution. A separate boot-time check compares the installed commit hash to
+GitHub and reports available Snorlaxd updates without installing them. You can
+also run that check from the Software Updates menu.
 
 Set `NTFY_TOPIC` in `/var/lib/snorlaxd/config.env` to receive NTFY messages when
 updates are installed or an update run fails. Set `NTFY_SERVER` to use a
