@@ -145,17 +145,63 @@ get_watcher_enabled_status() {
     esac
 }
 
+LINUX_PACKAGE_UPDATE_STATUS=""
+
+get_linux_package_update_status() {
+    if [[ -n "$LINUX_PACKAGE_UPDATE_STATUS" ]]; then
+        return
+    fi
+
+    if ! command -v apt-get >/dev/null 2>&1; then
+        LINUX_PACKAGE_UPDATE_STATUS="apt unavailable"
+    else
+        local output package_count
+        if ! output=$(DEBIAN_FRONTEND=noninteractive apt-get -s upgrade 2>/dev/null); then
+            LINUX_PACKAGE_UPDATE_STATUS="check failed"
+        else
+            package_count=$(printf '%s\n' "$output" | awk '$1 == "Inst" { count++ } END { print count+0 }')
+            if [[ "$package_count" =~ ^[0-9]+$ ]]; then
+                if ((package_count > 0)); then
+                    LINUX_PACKAGE_UPDATE_STATUS="${package_count} available"
+                else
+                    LINUX_PACKAGE_UPDATE_STATUS="Up to date"
+                fi
+            else
+                LINUX_PACKAGE_UPDATE_STATUS="check failed"
+            fi
+        fi
+    fi
+}
+
 show_main_header() {
     clear
     local qbt_display="${QBT_HOST:-http://localhost:8133}"
-    local media_avail tv_avail
+    local media_avail tv_avail auto_value auto_status auto_color
+    local linux_package_status linux_package_color
     media_avail=$(df -h /mnt/Media 2>/dev/null | awk 'NR==2 {print $4 " available (" $5 " used)"}' || echo "unmounted")
     tv_avail=$(df -h /mnt/TV_Shows 2>/dev/null | awk 'NR==2 {print $4 " available (" $5 " used)"}' || echo "unmounted")
+    auto_value="$(printf '%s' "${SNORLAXD_AUTO_UPDATE:-true}" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$auto_value" == "true" || "$auto_value" == "1" || "$auto_value" == "yes" ]]; then
+        auto_status="ENABLED"
+        auto_color="$GR"
+    else
+        auto_status="DISABLED"
+        auto_color="$RE"
+    fi
+    get_linux_package_update_status
+    linux_package_status="$LINUX_PACKAGE_UPDATE_STATUS"
+    case "$linux_package_status" in
+        "Up to date") linux_package_color="$GR" ;;
+        *" available") linux_package_color="$YE" ;;
+        *) linux_package_color="$RE" ;;
+    esac
 
     echo -e "${DI} ┌────────────────────── MOUNTED DRIVES & PIPELINE ───────────────────────┐${N}"
     echo -e "${DI} │${N} ${WH}• Target Host:${N}        ${CY}${qbt_display}${N}"
     echo -e "${DI} │${N} ${WH}• /mnt/Media:${N}        ${GR}${media_avail}${N}"
     echo -e "${DI} │${N} ${WH}• /mnt/TV_Shows:${N}     ${GR}${tv_avail}${N}"
+    echo -e "${DI} │${N} ${WH}• Daily Snorlaxd updates:${N} ${auto_color}${auto_status}${N}"
+    echo -e "${DI} │${N} ${WH}• Linux package updates:${N} ${linux_package_color}${linux_package_status}${N} ${DI}(cached apt data)${N}"
     echo -e "${DI} └────────────────────────────────────────────────────────────────────────┘${N}"
 }
 
@@ -726,6 +772,9 @@ run_update_now() {
 
     if ! run_admin_command "${update_command[@]}"; then
         fail "Update command failed. Review the update log for details."
+    fi
+    if [[ "$scope" == "linux" || "$scope" == "both" ]]; then
+        LINUX_PACKAGE_UPDATE_STATUS=""
     fi
     pause
 }
