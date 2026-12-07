@@ -5,14 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=alittler
-Group=alittler
-WorkingDirectory=/mnt/Media/Torrents
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
+WorkingDirectory=/
 ExecStart=/usr/local/bin/snorlaxd --watch
 Restart=always
 RestartSec=10
-StandardOutput=append:/mnt/Media/Torrents/.snorlaxd/watcher.log
-StandardError=append:/mnt/Media/Torrents/.snorlaxd/watcher.log
 
 [Install]
 WantedBy=multi-user.target

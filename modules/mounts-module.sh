@@ -129,47 +129,11 @@ inspect_mount_health_state() {
 }
 
 ensure_systemd_service() {
-    local service_file="/etc/systemd/system/filebot-watcher.service"
-    local target_dir="${DEFAULT_TORRENT_DIR:-}"
-    local work_dir
-    work_dir="$(dirname "$SCRIPT_PATH")"
-
     command -v systemctl &>/dev/null || return 0
-    [ -z "$target_dir" ] && return 0
-
-    local expected_unit="[Unit]
-Description=FileBot Media Automation Watcher
-After=network-online.target local-fs.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-SuccessExitStatus=100
-User=$(id -un)
-Group=$(id -gn)
-WorkingDirectory=${work_dir}
-ExecStart=${SCRIPT_PATH} run ${target_dir}
-
-[Install]
-WantedBy=multi-user.target"
-
-    if [[ ! -f "$service_file" ]] || ! grep -q "SuccessExitStatus=100" "$service_file" 2>/dev/null; then
-        if sudo -n true 2>/dev/null; then
-            printf '%s\n' "$expected_unit" | sudo tee "$service_file" >/dev/null
-            sudo systemctl daemon-reload
-            sudo systemctl enable filebot-watcher.service >/dev/null 2>&1
-            info "Installed and enabled filebot-watcher.service for automatic boot startup."
-        else
-            warn "filebot-watcher.service is missing or outdated. Run with sudo privileges or interactively to install boot service."
-        fi
-    elif ! systemctl is-enabled --quiet filebot-watcher.service 2>/dev/null; then
-        if sudo -n true 2>/dev/null; then
-            sudo systemctl enable filebot-watcher.service >/dev/null 2>&1
-            info "Enabled filebot-watcher.service on boot."
-        else
-            warn "filebot-watcher.service is disabled. Enable via: sudo systemctl enable filebot-watcher.service"
-        fi
+    if systemctl is-enabled --quiet snorlaxd.service 2>/dev/null; then
+        ok "snorlaxd.service is installed and enabled on boot."
+    else
+        warn "snorlaxd.service is not enabled. Run install.sh to install or enable it."
     fi
 }
 
@@ -331,11 +295,11 @@ test_first_install() {
         warn "Missing CLI commands: ${missing_test[*]}"
     fi
 
-    local service_file="/etc/systemd/system/filebot-watcher.service"
-    if [[ -f "$service_file" ]] && systemctl is-enabled --quiet filebot-watcher.service 2>/dev/null; then
-        ok "filebot-watcher.service is installed and enabled on boot."
+    local service_file="/etc/systemd/system/snorlaxd.service"
+    if [[ -f "$service_file" ]] && systemctl is-enabled --quiet snorlaxd.service 2>/dev/null; then
+        ok "snorlaxd.service is installed and enabled on boot."
     else
-        warn "filebot-watcher.service would be created/enabled on first sudo run (target: ${DEFAULT_TORRENT_DIR:-unset})."
+        warn "snorlaxd.service is not installed or enabled. Run install.sh to configure it."
     fi
 
     blank

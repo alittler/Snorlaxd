@@ -1,8 +1,21 @@
 #!/usr/bin/env bash
 
-QBT_HOST="http://192.168.0.42:8133"
-QBT_USER="alittler"
-QBT_PASS="d020370abe"
+CONFIG_FILE="${SNORLAXD_STATE_DIR:-/var/lib/snorlaxd}/config.env"
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "Missing configuration file: $CONFIG_FILE" >&2
+    exit 1
+fi
+# shellcheck disable=SC1090
+source "$CONFIG_FILE"
+
+QBT_HOST="${QBT_HOST:-}"
+QBT_USER="${QBT_USER:-}"
+QBT_PASS="${QBT_PASS:-}"
+QBT_SAVE_PATH="${QBT_SAVE_PATH:-}"
+if [[ -z "$QBT_HOST" || -z "$QBT_USER" || -z "$QBT_PASS" || -z "$QBT_SAVE_PATH" ]]; then
+    echo "Set QBT_HOST, QBT_USER, QBT_PASS, and QBT_SAVE_PATH in $CONFIG_FILE." >&2
+    exit 1
+fi
 COOKIE_JAR="/tmp/qbt_cookie_multi.txt"
 
 echo "=== 1. Authenticating ==="
@@ -24,7 +37,12 @@ curl -s -b "$COOKIE_JAR" "${QBT_HOST}/api/v2/app/preferences" | jq '{
 
 echo -e "\n=== 3. Pushing mixed update payload via API ==="
 # We are changing max_active_downloads to 7 (from 5) and testing autorun fields
-JSON_PAYLOAD='{"max_active_downloads":7,"save_path":"/mnt/Media/Torrents/finished","autorun_enabled":true,"autorun_program":"/usr/local/bin/snorlaxd run \"%F\""}'
+JSON_PAYLOAD=$(jq -n --arg save_path "$QBT_SAVE_PATH" '{
+    max_active_downloads: 7,
+    save_path: $save_path,
+    autorun_enabled: true,
+    autorun_program: "/usr/local/bin/snorlaxd run \"%F\""
+}')
 
 http_code=$(curl -s -o /dev/null -w "%{http_code}" -b "$COOKIE_JAR" \
     -H "Referer: ${QBT_HOST}" \

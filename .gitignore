@@ -4,3 +4,6 @@ config.env
 *.bak.*
 __pycache__/
 .DS_Store
+
+# Host-specific runtime state (config, subtitle audit, FileBot history and logs)
+.snorlaxd/

@@ -9,7 +9,8 @@ set -u
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 SCRIPT_NAME="$(basename "$SCRIPT_PATH" .sh)"
-SYS_DIR="${SCRIPT_DIR}/.${SCRIPT_NAME}"
+APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SYS_DIR="${SNORLAXD_STATE_DIR:-${SCRIPT_DIR}/.${SCRIPT_NAME}}"
 
 ENV_FILE="${SYS_DIR}/config.env"
 TEST_ENV_BACKUP="${SYS_DIR}/.config.env.test_bak"
@@ -21,12 +22,12 @@ AMC_LOG="${SYS_DIR}/filebot_amc.log"
 SORT_LOG="${SYS_DIR}/snorlaxd.log"
 WATCHER_LOG="${SYS_DIR}/watcher.log"
 
-MOUNTS_MODULE="${SYS_DIR}/mounts-module.sh"
-QBT_MODULE="${SYS_DIR}/qbt-module.sh"
-BACKUP_MODULE="${SYS_DIR}/backup-module.sh"
-BACKUP_ENGINE="${SYS_DIR}/backup-engine.sh"
-SUB_SCANNER="${SYS_DIR}/sub_scanner.py"
-UNDO_SCRIPT="${SYS_DIR}/undo_renames.sh"
+MOUNTS_MODULE="${APP_DIR}/modules/mounts-module.sh"
+QBT_MODULE="${APP_DIR}/modules/qbt-module.sh"
+BACKUP_MODULE="${APP_DIR}/modules/backup-module.sh"
+BACKUP_ENGINE="${APP_DIR}/modules/backup-engine.sh"
+SUB_SCANNER="${APP_DIR}/modules/sub_scanner.py"
+UNDO_SCRIPT="${APP_DIR}/modules/undo_renames.sh"
 
 # ==============================================================================
 # COLORS & UI HELPERS
@@ -135,7 +136,7 @@ get_watcher_enabled_status() {
         return
     fi
     local enabled
-    enabled=$(systemctl is-enabled filebot-watcher.service 2>/dev/null || echo "DISABLED")
+    enabled=$(systemctl is-enabled snorlaxd.service 2>/dev/null || echo "DISABLED")
     case "${enabled^^}" in
         ENABLED*) echo "ENABLED" ;;
         DISABLED) echo "DISABLED" ;;
@@ -308,7 +309,10 @@ run_subtitle_audit() {
         return 1
     fi
     info "Running retroactive subtitle audit via sub_scanner.py..."
-    python3 "$SUB_SCANNER"
+    MOVIES_DIR="${MOVIE_DIR:-${MOVIES_OUT}}" \
+    TARGET_FILE="${SUBTITLE_TRACKING_FILE:-${SYS_DIR}/subtitle-audit.txt}" \
+    TMDB_API_KEY="${TMDB_API_KEY:-}" \
+        python3 "$SUB_SCANNER"
     pause
 }
 
@@ -371,7 +375,7 @@ refresh_media_servers() {
 # ==============================================================================
 watch_loop() {
     if ! command -v inotifywait >/dev/null 2>&1; then
-        fail "inotifywait is not installed (install inotify-tools)."
+        fail "inotifywait is missing; rerun install.sh or install inotify-tools manually."
         exit 1
     fi
     info "Watching ${WATCH_DIR} for completed downloads..."
@@ -387,9 +391,9 @@ watch_loop() {
 }
 
 restart_watcher() {
-    info "Restarting filebot-watcher..."
-    if systemctl list-unit-files | grep -q "filebot-watcher.service"; then
-        sudo systemctl restart filebot-watcher.service && ok "Restarted filebot-watcher.service"
+    info "Restarting Snorlaxd watcher..."
+    if systemctl list-unit-files | grep -q "snorlaxd.service"; then
+        sudo systemctl restart snorlaxd.service && ok "Restarted snorlaxd.service"
     else
         pkill -f "inotifywait.*-m.*${WATCH_DIR}" 2>/dev/null || true
         nohup bash "$SCRIPT_PATH" --watch >> "$WATCHER_LOG" 2>&1 &
@@ -399,38 +403,13 @@ restart_watcher() {
 }
 
 install_watcher_service() {
-    local svc_file="/etc/systemd/system/filebot-watcher.service"
-    info "Installing systemd unit at ${svc_file}..."
-    sudo tee "$svc_file" >/dev/null <<EOF
-[Unit]
-Description=FileBot Automated Media Watcher
-After=network-online.target local-fs.target
-
-install_watcher_service() {
-    local svc_file="/etc/systemd/system/filebot-watcher.service"
-    local svc_user="${WATCHER_USER:-$(id -un)}"
-
-    info "Installing systemd unit at ${svc_file} for user ${svc_user}..."
-    sudo tee "$svc_file" >/dev/null <<EOF
-[Unit]
-Description=FileBot Automated Media Watcher
-After=network-online.target local-fs.target
-
-[Service]
-Type=simple
-User=${svc_user}
-ExecStart=/usr/bin/env bash "${SCRIPT_PATH}" --watch
-Restart=always
-RestartSec=5
-TimeoutStopSec=5
-KillMode=control-group
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now filebot-watcher.service
-    ok "Enabled and started filebot-watcher.service."
+    if ! systemctl list-unit-files | grep -q "snorlaxd.service"; then
+        fail "snorlaxd.service is not installed. Run install.sh first."
+        pause
+        return 1
+    fi
+    sudo systemctl enable --now snorlaxd.service
+    ok "Enabled and started snorlaxd.service."
     pause
 }
 
@@ -549,7 +528,7 @@ menu_services_mounts() {
         echo -e "  ${WH}3. SERVICES, MOUNTS & DAEMONS (ENABLE / REPAIR)${N}"
         divider
         echo -e "   ${CY}[1]${N} Start / Restart inotifywait Folder Watcher"
-        echo -e "   ${CY}[2]${N} Install / Enable filebot-watcher.service on Boot"
+        echo -e "   ${CY}[2]${N} Enable / Start snorlaxd.service on Boot"
         echo -e "   ${CY}[3]${N} Audit & Repair Media Drives (/etc/fstab & Ownership)"
         echo -e "   ${CY}[4]${N} Sync TRACKED_MOUNTS Baseline & System Setup"
         echo -e "   ${CY}[5]${N} View Full Status & Notifications"
