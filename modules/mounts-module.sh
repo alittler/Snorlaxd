@@ -18,22 +18,26 @@ fi
 CONFIG_PATH_VARS=(
     DEFAULT_TORRENT_DIR
     WATCHING_DIR
+    OUTPUT_DIR
     DEFAULT_OUTPUT_BASE
     MOVIE_DIR
     SERIES_DIR
     ANIME_DIR
     MUSIC_DIR
+    QBT_SAVE_PATH
     EXTRA_MOUNT_DIRS
 )
 
 CONFIG_MOUNT_STATE_VARS=(
     DEFAULT_TORRENT_DIR
     WATCHING_DIR
+    OUTPUT_DIR
     DEFAULT_OUTPUT_BASE
     MOVIE_DIR
     SERIES_DIR
     ANIME_DIR
     MUSIC_DIR
+    QBT_SAVE_PATH
     EXTRA_MOUNT_DIRS
     TRACKED_MOUNTS
 )
@@ -69,8 +73,9 @@ discover_configured_mounts() {
     root_mp=$(findmnt -n -o TARGET --target / 2>/dev/null || echo "/")
 
     local dir
-    for dir in "${DEFAULT_TORRENT_DIR:-}" "${WATCHING_DIR:-}" "${DEFAULT_OUTPUT_BASE:-}" \
-               "${MOVIE_DIR:-}" "${SERIES_DIR:-}" "${ANIME_DIR:-}" "${MUSIC_DIR:-}" \
+    for dir in "${DEFAULT_TORRENT_DIR:-}" "${WATCHING_DIR:-}" "${OUTPUT_DIR:-}" \
+               "${DEFAULT_OUTPUT_BASE:-}" "${MOVIE_DIR:-}" "${SERIES_DIR:-}" \
+               "${ANIME_DIR:-}" "${MUSIC_DIR:-}" "${QBT_SAVE_PATH:-}" \
                ${EXTRA_MOUNT_DIRS:-}; do
         [ -z "$dir" ] && continue
 
