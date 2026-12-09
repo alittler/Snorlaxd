@@ -66,7 +66,11 @@ monitor_qbittorrent_downloads() {
     local target_url="$2"
     local cookie_jar="/tmp/qbt_cookie_$$.txt"
 
-    qbt_api_login "$cookie_jar"
+    if ! qbt_api_login "$cookie_jar"; then
+        rm -f -- "$cookie_jar"
+        pause
+        return 1
+    fi
 
     while true; do
         clear
@@ -127,21 +131,62 @@ monitor_qbittorrent_downloads() {
     done
 }
 
-qbt_add_download() {
-    local target="https://webtorrent.io/torrents/big-buck-bunny.torrent"
+qbt_submit_torrent() {
+    local target="$1"
     local qbt_url
     qbt_url=$(build_base_url "${QBT_HOST:-http://localhost:8133}" "")
     local cookie_jar="/tmp/qbt_cookie_$$.txt"
 
-    qbt_api_login "$cookie_jar"
+    if ! qbt_api_login "$cookie_jar"; then
+        rm -f -- "$cookie_jar"
+        pause
+        return 1
+    fi
 
-    local api_response
-    api_response=$(curl -s -b "$cookie_jar" -H "Referer: ${qbt_url}" \
-        -F "urls=${target}" \
-        "${qbt_url}/api/v2/torrents/add")
+    local add_output api_code api_response
+    if ! add_output=$(curl -sS -w "\n%{http_code}" -b "$cookie_jar" \
+        -H "Referer: ${qbt_url}" \
+        --form-string "urls=${target}" \
+        "${qbt_url}/api/v2/torrents/add"); then
+        rm -f -- "$cookie_jar"
+        fail "Could not submit the torrent to qBittorrent at ${qbt_url}."
+        pause
+        return 1
+    fi
 
-    rm -f "$cookie_jar"
+    api_code="${add_output##*$'\n'}"
+    api_response="${add_output%$'\n'*}"
+    rm -f -- "$cookie_jar"
+    if [[ "$api_code" != "200" && "$api_code" != "204" ]] || [[ "$api_response" != "Ok." ]]; then
+        fail "qBittorrent rejected the torrent (HTTP ${api_code}, response: ${api_response:-empty})."
+        pause
+        return 1
+    fi
     monitor_qbittorrent_downloads "$api_response" "$target"
+}
+
+qbt_add_torrent_link() {
+    local target=""
+    printf "   Enter a torrent HTTP(S) URL or magnet link (blank cancels): "
+    if ! IFS= read -r target; then
+        fail "Could not read the torrent link."
+        return 1
+    fi
+    [[ -n "$target" ]] || return 0
+    case "$target" in
+        http://*|https://*|magnet:\?*) ;;
+        *)
+            fail "Enter a link starting with http://, https://, or magnet:?."
+            pause
+            return 1
+            ;;
+    esac
+
+    qbt_submit_torrent "$target"
+}
+
+qbt_add_download() {
+    qbt_submit_torrent "https://webtorrent.io/torrents/big-buck-bunny.torrent"
 }
 
 optimize_qbittorrent() {

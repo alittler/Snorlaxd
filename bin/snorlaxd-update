@@ -4,6 +4,7 @@ set -euo pipefail
 readonly REPOSITORY="alittler/Snorlaxd"
 readonly API_URL="https://api.github.com/repos/${REPOSITORY}/commits/main"
 readonly RAW_INSTALLER_URL="https://raw.githubusercontent.com/${REPOSITORY}/main/install.sh"
+readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 APP_INSTALL_DIR="${SNORLAXD_INSTALL_DIR:-/opt/snorlaxd}"
 APP_STATE_DIR="${SNORLAXD_STATE_DIR:-/var/lib/snorlaxd}"
@@ -12,14 +13,20 @@ AUTOMATIC=0
 FORCE=0
 UPDATED=0
 CHECK_ONLY=0
+COUNT_ONLY=0
+VERSION_STATUS_ONLY=0
 TEMP_DIR=""
+LINUX_UPDATE_COMPLETED=0
+LINUX_UPDATED_COUNT_KNOWN=1
 
 usage() {
     cat <<'USAGE'
-Usage: snorlaxd-update [--automatic] [--check-only] [--force] [--snorlaxd-only|--linux-only|--both]
+Usage: snorlaxd-update [--automatic] [--check-only|--count-only|--version-status] [--force] [--snorlaxd-only|--linux-only|--both]
 
 Automatic runs honor SNORLAXD_AUTO_UPDATE in config.env and are restricted to
-Snorlaxd updates. --check-only reports GitHub status without installing.
+Snorlaxd updates. --check-only reports GitHub status without installing;
+--count-only prints 0 when current or 1 when a Snorlaxd update is available.
+--version-status prints the installed and latest commit IDs without installing.
 Manual runs require root; the default scope is Snorlaxd only.
 Use --force to reinstall it even when its commit is already installed.
 USAGE
@@ -29,6 +36,8 @@ while (($#)); do
     case "$1" in
         --automatic) AUTOMATIC=1 ;;
         --check-only) CHECK_ONLY=1 ;;
+        --count-only) COUNT_ONLY=1; CHECK_ONLY=1 ;;
+        --version-status) VERSION_STATUS_ONLY=1; CHECK_ONLY=1 ;;
         --force) FORCE=1 ;;
         --snorlaxd-only) SCOPE="snorlaxd" ;;
         --linux-only) SCOPE="linux" ;;
@@ -54,6 +63,18 @@ if ((AUTOMATIC)) && [[ "$SCOPE" != "snorlaxd" ]]; then
 fi
 if ((CHECK_ONLY && FORCE)); then
     echo "--check-only cannot be combined with --force." >&2
+    exit 2
+fi
+if ((COUNT_ONLY)) && [[ "$SCOPE" != "snorlaxd" ]]; then
+    echo "--count-only is limited to Snorlaxd version checks." >&2
+    exit 2
+fi
+if ((VERSION_STATUS_ONLY)) && [[ "$SCOPE" != "snorlaxd" ]]; then
+    echo "--version-status is limited to Snorlaxd version checks." >&2
+    exit 2
+fi
+if ((COUNT_ONLY && VERSION_STATUS_ONLY)); then
+    echo "--count-only and --version-status cannot be combined." >&2
     exit 2
 fi
 if ((CHECK_ONLY)) && [[ "$SCOPE" != "snorlaxd" ]]; then
@@ -121,6 +142,18 @@ update_snorlaxd() {
 
     local latest_version
     latest_version=$(fetch_latest_version)
+    if ((VERSION_STATUS_ONLY)); then
+        printf '%s %s\n' "$current_version" "$latest_version"
+        return 0
+    fi
+    if ((COUNT_ONLY)); then
+        if [[ "$current_version" == "$latest_version" ]]; then
+            printf '0\n'
+        else
+            printf '1\n'
+        fi
+        return 0
+    fi
     if ((CHECK_ONLY)); then
         if [[ "$current_version" == "$latest_version" ]]; then
             echo "Snorlaxd is current (${latest_version:0:12})."
@@ -156,25 +189,47 @@ update_snorlaxd() {
 }
 
 update_linux_packages() {
-    command -v apt-get >/dev/null 2>&1 || {
-        echo "Automatic Linux updates currently support apt-based systems only." >&2
+    local linux_updates_module="${SCRIPT_DIR}/../modules/linux-updates.sh"
+    local package_count
+
+    [[ -r "$linux_updates_module" ]] || {
+        echo "Linux package update support is missing: ${linux_updates_module}." >&2
+        return 1
+    }
+    # shellcheck disable=SC1090
+    source "$linux_updates_module"
+    linux_detect_package_manager
+    [[ -n "$LINUX_PACKAGE_MANAGER" ]] || {
+        echo "Unsupported Linux distribution: ${LINUX_DISTRO_NAME}." >&2
         return 1
     }
 
-    echo "Refreshing apt package lists..."
-    apt-get update
-    local package_count
-    package_count=$(DEBIAN_FRONTEND=noninteractive apt-get -s upgrade |
-        awk '$1 == "Inst" { count++ } END { print count+0 }')
+    echo "Detected ${LINUX_DISTRO_NAME}; refreshing ${LINUX_PACKAGE_MANAGER} package indexes..."
+    linux_refresh_package_indexes
 
-    if [[ "$package_count" -eq 0 ]]; then
+    if [[ "$LINUX_PACKAGE_MANAGER" == "pacman" ]] && ! command -v checkupdates >/dev/null 2>&1; then
+        package_count="unknown"
+    elif package_count=$(linux_count_available_updates) && [[ "$package_count" =~ ^[0-9]+$ ]]; then
+        :
+    else
+        package_count="unknown"
+    fi
+
+    if [[ "$package_count" == "0" && "$LINUX_PACKAGE_MANAGER" != "pacman" ]]; then
         echo "Linux packages are already current."
         return 0
     fi
 
-    echo "Installing updates for ${package_count} Linux package(s)..."
-    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
-    LINUX_UPDATED="$package_count"
+    if [[ "$package_count" =~ ^[0-9]+$ ]]; then
+        echo "Installing updates for ${package_count} Linux package(s)..."
+        LINUX_UPDATED="$package_count"
+    else
+        echo "Could not count available updates; running the full ${LINUX_PACKAGE_MANAGER} upgrade."
+        LINUX_UPDATED_COUNT_KNOWN=0
+    fi
+
+    linux_install_package_updates
+    LINUX_UPDATE_COMPLETED=1
 }
 
 LINUX_UPDATED=0
@@ -191,14 +246,23 @@ if ((UPDATED)); then
     fi
     send_notification "Snorlaxd updated to commit $(<"${APP_INSTALL_DIR}/VERSION")."
 fi
-if ((LINUX_UPDATED > 0)); then
-    if [[ -f /var/run/reboot-required ]]; then
-        send_notification "Linux package updates installed: ${LINUX_UPDATED}. A reboot is required; Snorlaxd will not reboot the server."
+if ((LINUX_UPDATE_COMPLETED)); then
+    if ((LINUX_UPDATED_COUNT_KNOWN)); then
+        if ((LINUX_UPDATED > 0)); then
+            linux_update_notification="Linux package updates installed: ${LINUX_UPDATED}."
+        fi
     else
-        send_notification "Linux package updates installed: ${LINUX_UPDATED}. No reboot is currently flagged."
+        linux_update_notification="Linux package upgrade command completed."
+    fi
+    if [[ -n "${linux_update_notification:-}" ]]; then
+        if [[ -f /var/run/reboot-required ]]; then
+            send_notification "${linux_update_notification} A reboot is required; Snorlaxd will not reboot the server."
+        else
+            send_notification "${linux_update_notification} No reboot is currently flagged."
+        fi
     fi
 fi
 
-if ((CHECK_ONLY == 0 && UPDATED == 0 && LINUX_UPDATED == 0)); then
+if ((CHECK_ONLY == 0 && UPDATED == 0 && LINUX_UPDATED == 0 && LINUX_UPDATE_COMPLETED == 0)); then
     echo "No updates were installed."
 fi

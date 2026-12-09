@@ -28,6 +28,7 @@ BACKUP_MODULE="${APP_DIR}/modules/backup-module.sh"
 BACKUP_ENGINE="${APP_DIR}/modules/backup-engine.sh"
 SUB_SCANNER="${APP_DIR}/modules/sub_scanner.py"
 UNDO_SCRIPT="${APP_DIR}/modules/undo_renames.sh"
+LINUX_UPDATES_MODULE="${APP_DIR}/modules/linux-updates.sh"
 
 # ==============================================================================
 # COLORS & UI HELPERS
@@ -154,6 +155,7 @@ MUSIC_OUT="${MUSIC_DIR:-/mnt/Media/Music}"
 [ -f "$MOUNTS_MODULE" ] && source "$MOUNTS_MODULE"
 [ -f "$QBT_MODULE" ]    && source "$QBT_MODULE"
 [ -f "$BACKUP_MODULE" ] && source "$BACKUP_MODULE"
+[ -f "$LINUX_UPDATES_MODULE" ] && source "$LINUX_UPDATES_MODULE"
 
 # ==============================================================================
 # HEADER & COMPACT STATUS BAR
@@ -174,20 +176,46 @@ get_watcher_enabled_status() {
 }
 
 LINUX_PACKAGE_UPDATE_STATUS=""
+SNORLAXD_UPDATE_COUNT=""
+SNORLAXD_UPDATE_VERSION_STATUS=""
+
+get_snorlaxd_update_status() {
+    if [[ -n "$SNORLAXD_UPDATE_VERSION_STATUS" ]]; then
+        return
+    fi
+
+    local update_runner="${SNORLAXD_UPDATE_COMMAND:-${APP_DIR}/bin/snorlaxd-update}"
+    local version_pair version_pattern='^(unknown|[[:xdigit:]]{40})[[:space:]]+([[:xdigit:]]{40})$'
+    if [[ ! -x "$update_runner" ]]; then
+        SNORLAXD_UPDATE_COUNT="?"
+        SNORLAXD_UPDATE_VERSION_STATUS="check failed"
+    elif version_pair=$("$update_runner" --version-status --snorlaxd-only) && [[ "$version_pair" =~ $version_pattern ]]; then
+        local installed_version="${BASH_REMATCH[1]}" latest_version="${BASH_REMATCH[2]}"
+        SNORLAXD_UPDATE_VERSION_STATUS="${installed_version:0:12} -> ${latest_version:0:12}"
+        if [[ "$installed_version" == "$latest_version" ]]; then
+            SNORLAXD_UPDATE_COUNT="0"
+        else
+            SNORLAXD_UPDATE_COUNT="1"
+        fi
+    else
+        SNORLAXD_UPDATE_COUNT="?"
+        SNORLAXD_UPDATE_VERSION_STATUS="check failed"
+    fi
+}
 
 get_linux_package_update_status() {
     if [[ -n "$LINUX_PACKAGE_UPDATE_STATUS" ]]; then
         return
     fi
 
-    if ! command -v apt-get >/dev/null 2>&1; then
-        LINUX_PACKAGE_UPDATE_STATUS="apt unavailable"
+    linux_detect_package_manager
+    if [[ -z "$LINUX_PACKAGE_MANAGER" ]]; then
+        LINUX_PACKAGE_UPDATE_STATUS="unsupported distribution"
     else
-        local output package_count
-        if ! output=$(DEBIAN_FRONTEND=noninteractive apt-get -s upgrade 2>/dev/null); then
+        local package_count
+        if ! package_count=$(linux_count_available_updates); then
             LINUX_PACKAGE_UPDATE_STATUS="check failed"
         else
-            package_count=$(printf '%s\n' "$output" | awk '$1 == "Inst" { count++ } END { print count+0 }')
             if [[ "$package_count" =~ ^[0-9]+$ ]]; then
                 if ((package_count > 0)); then
                     LINUX_PACKAGE_UPDATE_STATUS="${package_count} available"
@@ -247,6 +275,8 @@ show_main_header() {
     fi
     get_linux_package_update_status
     linux_package_status="$LINUX_PACKAGE_UPDATE_STATUS"
+    linux_detect_package_manager
+    local linux_distribution_status="${LINUX_DISTRO_NAME} (${LINUX_PACKAGE_MANAGER:-unsupported package manager})"
     case "$linux_package_status" in
         "Up to date") linux_package_color="$GR" ;;
         *" available") linux_package_color="$YE" ;;
@@ -278,9 +308,9 @@ show_main_header() {
             row_colors+=("$RE")
         fi
     fi
-    row_labels+=("Snorlaxd updates" "Server updates")
-    row_values+=("$auto_status" "$linux_package_status")
-    row_colors+=("$auto_color" "$linux_package_color")
+    row_labels+=("Linux distribution" "Snorlaxd updates" "Server updates")
+    row_values+=("$linux_distribution_status" "$auto_status" "$linux_package_status")
+    row_colors+=("$CY" "$auto_color" "$linux_package_color")
 
     local title=" MOUNTED DRIVES & PIPELINE "
     local box_width=74 label_column_width=0 value_column_width
@@ -577,6 +607,7 @@ view_logs() {
     echo -e "   ${DI}[0] Back${N}"
     divider
     show_last_action
+    blank
     printf "   ${WH}SELECT OPTION:${N} "
     read -r log_choice
     blank
@@ -665,13 +696,15 @@ menu_services_mounts() {
 menu_library_tools() {
     while true; do
         print_header
-        echo -e "  ${WH}4. SUBTITLE & RENAME TOOLS${N}"
+        echo -e "  ${WH}4. LIBRARY & FOLDER MAINTENANCE${N}"
         divider
         echo -e "   ${CY}[1]${N} Audit & Fetch Missing Subtitles"
         echo -e "   ${CY}[2]${N} Undo Previous FileBot Rename"
+        echo -e "   ${CY}[3]${N} Clear Finished folder contents (permanent)"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         show_last_action
+        blank
         printf "   ${WH}SELECT OPTION:${N} "
         read -r sub_choice
         blank
@@ -679,6 +712,45 @@ menu_library_tools() {
         case "$sub_choice" in
             1) run_tracked_action "[04.1] Subtitle audit" run_subtitle_audit ;;
             2) run_tracked_action "[04.2] Undo rename" run_undo_renames ;;
+            3) run_tracked_action "[04.3] Clear Finished folder" clear_finished_folder ;;
+            0|"") return 0 ;;
+            *) warn "Invalid selection." ; sleep 1 ;;
+        esac
+    done
+}
+
+menu_qbittorrent_downloads() {
+    while true; do
+        print_header
+        echo -e "  ${WH}6. QBITTORRENT DOWNLOADS${N}"
+        divider
+        echo -e "   ${CY}[1]${N} Add torrent URL or magnet link"
+        echo -e "   ${CY}[2]${N} Download Big Buck Bunny test torrent"
+        echo -e "   ${DI}[0] Back to Main Menu${N}"
+        divider
+        show_last_action
+        blank
+        printf "   ${WH}SELECT OPTION:${N} "
+        read -r sub_choice
+        blank
+
+        case "$sub_choice" in
+            1)
+                if declare -F qbt_add_torrent_link >/dev/null 2>&1; then
+                    run_tracked_action "[06.1] Add torrent URL or magnet link" qbt_add_torrent_link
+                else
+                    fail "qbt_add_torrent_link not loaded from qbt-module.sh."
+                    pause
+                fi
+                ;;
+            2)
+                if declare -F qbt_add_download >/dev/null 2>&1; then
+                    run_tracked_action "[06.2] Download Big Buck Bunny" qbt_add_download
+                else
+                    fail "qbt_add_download not loaded from qbt-module.sh."
+                    pause
+                fi
+                ;;
             0|"") return 0 ;;
             *) warn "Invalid selection." ; sleep 1 ;;
         esac
@@ -846,9 +918,26 @@ toggle_auto_updates() {
     pause
 }
 
+check_github_version() {
+    local update_runner="${SNORLAXD_UPDATE_COMMAND:-${APP_DIR}/bin/snorlaxd-update}"
+    if [[ ! -x "$update_runner" ]]; then
+        fail "Snorlaxd updater is missing or not executable: ${update_runner}"
+        pause
+        return 1
+    fi
+    if ! "$update_runner" --check-only --snorlaxd-only; then
+        fail "Could not check the installed Snorlaxd version against GitHub."
+        pause
+        return 1
+    fi
+    SNORLAXD_UPDATE_COUNT=""
+    SNORLAXD_UPDATE_VERSION_STATUS=""
+    pause
+}
+
 run_update_now() {
     local scope="$1"
-    local update_command=(/usr/local/bin/snorlaxd-update --force)
+    local update_command=("${SNORLAXD_UPDATE_COMMAND:-/usr/local/bin/snorlaxd-update}" --force)
     local background_choice="" update_unit=""
     case "$scope" in
         snorlaxd) update_command+=(--snorlaxd-only) ;;
@@ -856,12 +945,26 @@ run_update_now() {
         both) update_command+=(--both) ;;
         *) fail "Unknown update scope: ${scope}"; return 1 ;;
     esac
+    if [[ "$scope" == "snorlaxd" ]]; then
+        SNORLAXD_UPDATE_COUNT=""
+        SNORLAXD_UPDATE_VERSION_STATUS=""
+    fi
 
     section_header "WIZARD  //  FORCED SOFTWARE UPDATE"
     if [[ "$scope" != "snorlaxd" ]]; then
-        printf "   ${YE}This runs apt-get upgrade. Linux services may restart, but Snorlaxd will not reboot the server. Continue? (y/n):${N} "
+        linux_detect_package_manager
+        if [[ -z "$LINUX_PACKAGE_MANAGER" ]]; then
+            fail "Linux package updates are not supported for ${LINUX_DISTRO_NAME}."
+            pause
+            return 1
+        fi
+        printf "   ${YE}This will update ${LINUX_DISTRO_NAME} packages using ${LINUX_PACKAGE_MANAGER}. Services may restart, but Snorlaxd will not reboot the server. Continue? (y/n):${N} "
         read -r confirm_update
         [[ "$confirm_update" =~ ^[Yy]$ ]] || return 0
+        if [[ "$scope" != "linux" ]]; then
+            SNORLAXD_UPDATE_COUNT=""
+            SNORLAXD_UPDATE_VERSION_STATUS=""
+        fi
 
         printf "   Run this update in the background so you can close Terminal? (y/N): "
         read -r background_choice
@@ -904,40 +1007,104 @@ menu_updates() {
         echo -e "  ${WH}12. SOFTWARE UPDATES${N}"
         divider
         get_linux_package_update_status
+        get_snorlaxd_update_status
         local linux_update_display="$LINUX_PACKAGE_UPDATE_STATUS"
         if [[ "$LINUX_PACKAGE_UPDATE_STATUS" =~ ^([0-9]+)[[:space:]]available$ ]]; then
             linux_update_display="${BASH_REMATCH[1]} available"
         elif [[ "$LINUX_PACKAGE_UPDATE_STATUS" == "Up to date" ]]; then
             linux_update_display="0 available"
         fi
-        echo -e "   ${CY}[1]${N} Force Snorlaxd update now"
-        echo -e "   ${CY}[2]${N} Toggle daily Snorlaxd auto-updates"
-        echo -e "   ${CY}[3]${N} Check GitHub version now (no install)"
+        local snorlaxd_update_display="check failed"
+        local auto_update_value auto_update_display auto_update_color
+        if [[ "$SNORLAXD_UPDATE_COUNT" == "0" ]]; then
+            snorlaxd_update_display="Up to date"
+        elif [[ "$SNORLAXD_UPDATE_COUNT" == "1" ]]; then
+            snorlaxd_update_display="1 available"
+        fi
+        auto_update_value="$(printf '%s' "${SNORLAXD_AUTO_UPDATE:-true}" | tr '[:upper:]' '[:lower:]')"
+        if [[ "$auto_update_value" == "true" || "$auto_update_value" == "1" || "$auto_update_value" == "yes" ]]; then
+            auto_update_display="ENABLED"
+            auto_update_color="$GR"
+        else
+            auto_update_display="DISABLED"
+            auto_update_color="$RE"
+        fi
+        echo -e "   ${CY}[1]${N} Force Snorlaxd update now (${YE}${SNORLAXD_UPDATE_VERSION_STATUS}${N})"
+        echo -e "   ${CY}[2]${N} Toggle daily Snorlaxd auto-updates (${YE}${auto_update_color}${auto_update_display}${YE}${N})"
+        echo -e "   ${CY}[3]${N} Check GitHub version now (no install) (${YE}(${snorlaxd_update_display}${N})"
         echo -e "   ${CY}[4]${N} Force Linux package updates now (${YE}${linux_update_display}${N})"
-        echo -e "   ${CY}[5]${N} Force both updates now"
+        echo -e "   ${CY}[5]${N} Force both updates now (${YE}Snorlaxd: ${snorlaxd_update_display}; Linux: ${linux_update_display}${N})"
         echo -e "   ${CY}[6]${N} View recent update log"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         show_last_action
+        blank
         printf "   ${WH}SELECT OPTION:${N} "
         read -r update_choice
         blank
 
         case "$update_choice" in
-            1) run_tracked_action "[12.1] Force Snorlaxd update" run_update_now snorlaxd ;;
+            1)
+                run_tracked_action "[12.1] Force Snorlaxd update" run_update_now snorlaxd
+                return 0
+                ;;
             2)
                 run_tracked_action "[12.2] Toggle daily Snorlaxd updates" toggle_auto_updates
                 ;;
             3)
                 run_tracked_action "[12.3] Check GitHub version" check_github_version
                 ;;
-            4) run_tracked_action "[12.4] Force Linux package updates" run_update_now linux ;;
-            5) run_tracked_action "[12.5] Force both updates" run_update_now both ;;
+            4)
+                run_tracked_action "[12.4] Force Linux package updates" run_update_now linux
+                return 0
+                ;;
+            5)
+                run_tracked_action "[12.5] Force both updates" run_update_now both
+                return 0
+                ;;
             6) run_tracked_action "[12.6] View update log" view_update_log ;;
             0|"") return 0 ;;
             *) warn "Invalid selection." ; sleep 1 ;;
         esac
     done
+}
+
+clear_finished_folder() {
+    local resolved_watch_dir confirmation=""
+
+    if [[ ! -d "$WATCH_DIR" || -L "$WATCH_DIR" ]]; then
+        fail "Finished folder is missing or is a symbolic link: ${WATCH_DIR}"
+        pause
+        return 1
+    fi
+    if ! resolved_watch_dir=$(realpath -e -- "$WATCH_DIR"); then
+        fail "Could not resolve the Finished folder: ${WATCH_DIR}"
+        pause
+        return 1
+    fi
+    if [[ "$resolved_watch_dir" == "/" ]]; then
+        fail "Refusing to clear the filesystem root."
+        pause
+        return 1
+    fi
+
+    blank
+    warn "This permanently deletes every item inside: ${resolved_watch_dir}"
+    printf "   Type the exact folder path to confirm: "
+    read -r confirmation
+    if [[ "$confirmation" != "$resolved_watch_dir" ]]; then
+        info "Finished folder was not cleared."
+        return 0
+    fi
+
+    if find "$resolved_watch_dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; then
+        ok "Cleared the contents of ${resolved_watch_dir}."
+    else
+        fail "Could not completely clear ${resolved_watch_dir}; inspect its remaining contents."
+        pause
+        return 1
+    fi
+    pause
 }
 
 # ==============================================================================
@@ -951,11 +1118,11 @@ main_menu() {
         echo -e "   ${CY}[01]${N} Run Dry-Run Sort (safe preview without moving files)"
         echo -e "   ${CY}[02]${N} Run Live Sort (standard sort respecting excludes)"
         echo -e "   ${CY}[03]${N} Run Live Sort (Force / Skip Excludes)"
-        echo -e "   ${CY}[04]${N} Subtitle & Rename Tools ${YE}>>${N}"
+        echo -e "   ${CY}[04]${N} Library & Folder Maintenance ${YE}>>${N}"
         blank
         echo -e "  ${WH}QBITTORRENT & MEDIA SERVER CONTROLS${N}"
         echo -e "   ${CY}[05]${N} Monitor Active qBittorrent Downloads"
-        echo -e "   ${CY}[06]${N} Download Big Buck Bunny test torrent"
+        echo -e "   ${CY}[06]${N} Add or test qBittorrent torrent ${YE}>>${N}"
         echo -e "   ${CY}[07]${N} Optimize qBittorrent API Settings"
         echo -e "   ${CY}[08]${N} Trigger Plex & Jellyfin Library Refresh"
         divider
@@ -963,15 +1130,27 @@ main_menu() {
         echo -e "   ${CY}[10]${N} Diagnostics, Simulations & Test Suite ${YE}>>${N}"
         echo -e "   ${CY}[11]${N} Configuration & Backups ${YE}>>${N}"
         get_linux_package_update_status
-        local update_count="?"
+        local linux_update_count="?"
         if [[ "$LINUX_PACKAGE_UPDATE_STATUS" =~ ^([0-9]+)[[:space:]]available$ ]]; then
-            update_count="${BASH_REMATCH[1]}"
+            linux_update_count="${BASH_REMATCH[1]}"
         elif [[ "$LINUX_PACKAGE_UPDATE_STATUS" == "Up to date" ]]; then
-            update_count="0"
+            linux_update_count="0"
         fi
-        local update_count_suffix=""
-        if [[ "$update_count" != "0" ]]; then
-            update_count_suffix=" (${YE}${update_count} Linux updates${N})"
+        get_snorlaxd_update_status
+        local linux_update_unit="updates" snorlaxd_update_unit="updates"
+        local update_count_suffix="" update_counts=()
+        if [[ "$linux_update_count" =~ ^[1-9][0-9]*$ ]]; then
+            [[ "$linux_update_count" == "1" ]] && linux_update_unit="update"
+            update_counts+=("${linux_update_count} Linux ${linux_update_unit}")
+        fi
+        if [[ "$SNORLAXD_UPDATE_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+            [[ "$SNORLAXD_UPDATE_COUNT" == "1" ]] && snorlaxd_update_unit="update"
+            update_counts+=("${SNORLAXD_UPDATE_COUNT} Snorlaxd ${snorlaxd_update_unit}")
+        fi
+        if ((${#update_counts[@]})); then
+            update_count_suffix=" (${YE}${update_counts[0]}"
+            ((${#update_counts[@]} > 1)) && update_count_suffix+=", ${update_counts[1]}"
+            update_count_suffix+="${N})"
         fi
         echo -e "   ${CY}[12]${N} Software Updates${update_count_suffix} ${YE}>>${N}"
         divider
@@ -996,12 +1175,7 @@ main_menu() {
                 fi
                 ;;
             6|06)
-                if declare -F qbt_add_download >/dev/null 2>&1; then
-                    run_tracked_action "[06] Download Big Buck Bunny" qbt_add_download
-                else
-                    fail "qbt_add_download not loaded from qbt-module.sh."
-                    pause
-                fi
+                menu_qbittorrent_downloads
                 ;;
             7|07)
                 if declare -F optimize_qbittorrent >/dev/null 2>&1; then

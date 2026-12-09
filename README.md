@@ -28,17 +28,26 @@ tools; it does not install those packages or FileBot.
 
 ## Updates and notifications
 
-The main menu's **Software Updates** section lets you force an update of
-Snorlaxd, Linux packages, or both, and toggle daily Snorlaxd auto-updates. The
-daily systemd timer checks GitHub and installs Snorlaxd changes only. Linux
-updates use `apt-get upgrade` when explicitly requested; the updater does not
-reboot the server. OS package updates currently require an apt-based Linux
-distribution. Linux and combined updates can be launched as a systemd background
-job from the menu, so they continue if the terminal closes; the menu prints a
+The main menu's **Mounted Drives & Pipeline** section shows the detected Linux
+distribution. The **Software Updates** section shows the number of available
+Linux package updates and whether a Snorlaxd update is available. The Snorlaxd
+count checks GitHub without installing anything. The Software Updates page
+shows the installed and latest abbreviated commit IDs, the daily auto-update
+state, and relevant update counts. Linux package updates use apt on
+Debian/Ubuntu, dnf or yum on Fedora/RHEL-family distributions, pacman on Arch,
+apk on Alpine, and zypper on openSUSE. They run only when explicitly requested;
+the updater does not reboot the server. Linux and combined updates can be
+launched as a systemd background job from the menu, so they continue if the
+terminal closes; the menu prints a
 `journalctl` command for following the job's output. A separate boot-time check
 compares the installed commit hash to GitHub and reports available Snorlaxd
 updates without installing them. You can also run that check from the Software
 Updates menu.
+
+The qBittorrent Downloads submenu contains options to add an HTTP(S) torrent
+URL or magnet link and to download a test torrent. Library & Folder Maintenance
+contains the option to permanently clear the configured Finished folder; it
+requires typing the full folder path to confirm, and the folder itself is kept.
 
 Set `NTFY_TOPIC` in `/var/lib/snorlaxd/config.env` to receive NTFY messages when
 updates are installed or an update run fails. Set `NTFY_SERVER` to use a
