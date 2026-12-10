@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STATE_DIR="${SNORLAXD_STATE_DIR:-/var/lib/snorlaxd}"
+BACKUP_DIR="${SNORLAXD_BACKUP_DIR:-/var/backups/snorlaxd}"
+
+fail() {
+    printf 'Snorlaxd backup: %s\n' "$*" >&2
+    exit 1
+}
+
+require_root() {
+    if ((EUID != 0)); then
+        fail "must be run as root."
+    fi
+}
+
+list_snapshots() {
+    require_root
+    printf 'GFS snapshots in %s:\n' "$BACKUP_DIR"
+    [[ ! -L "$BACKUP_DIR" ]] || fail "backup directory must not be a symlink: ${BACKUP_DIR}."
+    if [[ ! -d "$BACKUP_DIR" ]]; then
+        printf '  No snapshots found.\n'
+        return 0
+    fi
+
+    local category snapshot found=0
+    for category in daily weekly monthly; do
+        while IFS= read -r snapshot; do
+            [[ -f "$snapshot" ]] || continue
+            printf '  %-7s %-32s %s\n' "$category" "$(basename "$snapshot")" \
+                "$(du -h -- "$snapshot" | awk '{print $1}')"
+            found=1
+        done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${category}-*.tar.gz" -print | sort -r)
+    done
+    if ((found == 0)); then
+        printf '  No snapshots found.\n'
+    fi
+}
+
+write_snapshot() {
+    local name="$1"
+    local destination="${BACKUP_DIR}/${name}.tar.gz"
+    local temporary
+
+    temporary="$(mktemp "${BACKUP_DIR}/.${name}.XXXXXX")" ||
+        fail "could not create a temporary archive for ${name}."
+    if ! tar -czf "$temporary" -C "$STATE_DIR" .; then
+        rm -f -- "$temporary"
+        fail "could not archive ${STATE_DIR}."
+    fi
+    if ! chmod 0600 "$temporary" || ! mv -f -- "$temporary" "$destination"; then
+        rm -f -- "$temporary"
+        fail "could not publish snapshot ${destination}."
+    fi
+}
+
+prune_snapshots() {
+    local category="$1"
+    local keep="$2"
+    local snapshot count=0
+
+    while IFS= read -r snapshot; do
+        count=$((count + 1))
+        if ((count > keep)); then
+            rm -f -- "$snapshot" || fail "could not prune old snapshot ${snapshot}."
+        fi
+    done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${category}-*.tar.gz" -print | sort -r)
+}
+
+create_snapshots() {
+    require_root
+    [[ -d "$STATE_DIR" && ! -L "$STATE_DIR" ]] ||
+        fail "state directory is missing or is a symlink: ${STATE_DIR}."
+    [[ ! -L "$BACKUP_DIR" ]] || fail "backup directory must not be a symlink: ${BACKUP_DIR}."
+
+    mkdir -p -- "$BACKUP_DIR" || fail "could not create ${BACKUP_DIR}."
+    chmod 0700 "$BACKUP_DIR" || fail "could not restrict permissions on ${BACKUP_DIR}."
+    chown root:root "$BACKUP_DIR" || fail "could not set root ownership on ${BACKUP_DIR}."
+
+    command -v flock >/dev/null 2>&1 || fail "flock is required to prevent overlapping backups."
+    exec 9>"${BACKUP_DIR}/.lock"
+    flock -n 9 || fail "another backup is already running."
+
+    local today week month
+    today="$(date +%F)"
+    week="$(date +%G-W%V)"
+    month="$(date +%Y-%m)"
+
+    write_snapshot "daily-${today}"
+    if [[ ! -f "${BACKUP_DIR}/weekly-${week}.tar.gz" ]]; then
+        write_snapshot "weekly-${week}"
+    fi
+    if [[ ! -f "${BACKUP_DIR}/monthly-${month}.tar.gz" ]]; then
+        write_snapshot "monthly-${month}"
+    fi
+
+    prune_snapshots daily 25
+    prune_snapshots weekly 12
+    prune_snapshots monthly 12
+    printf 'GFS backup complete: %s\n' "$BACKUP_DIR"
+}
+
+case "${1:-}" in
+    run)
+        create_snapshots
+        ;;
+    list|--list)
+        list_snapshots
+        ;;
+    --help|-h)
+        printf 'Usage: snorlaxd-backup {run|list}\n'
+        ;;
+    *)
+        fail "usage: snorlaxd-backup {run|list}"
+        ;;
+esac

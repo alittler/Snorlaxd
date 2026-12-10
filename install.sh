@@ -82,9 +82,9 @@ if [[ -z "$SOURCE_DIR" ]]; then
     SOURCE_DIR="$TEMP_DIR/source"
 fi
 
-required_files=(bin/snorlaxd bin/snorlaxd-update config.env.example)
+required_files=(bin/snorlaxd bin/snorlaxd-update bin/snorlaxd-backup config.env.example)
 if ((INSTALL_SERVICE)); then
-    required_files+=(systemd/snorlaxd.service systemd/snorlaxd-update.service systemd/snorlaxd-update.timer systemd/snorlaxd-update-check.service)
+    required_files+=(systemd/snorlaxd.service systemd/snorlaxd-update.service systemd/snorlaxd-update.timer systemd/snorlaxd-update-check.service systemd/snorlaxd-health-check.service systemd/snorlaxd-health-check.timer systemd/snorlaxd-backup.service systemd/snorlaxd-backup.timer)
 fi
 for required_file in "${required_files[@]}"; do
     if [[ ! -f "$SOURCE_DIR/$required_file" ]]; then
@@ -160,7 +160,7 @@ if ((INSTALL_SERVICE)); then
     fi
 fi
 missing_runtime=()
-for runtime_command in curl filebot jq python3 ffprobe; do
+for runtime_command in curl filebot jq python3 ffprobe smartctl; do
     command -v "$runtime_command" >/dev/null 2>&1 || missing_runtime+=("$runtime_command")
 done
 if ((${#missing_runtime[@]})); then
@@ -197,6 +197,7 @@ echo "Keeping host-specific files in $STATE_DIR"
 run_privileged install -d -m 0755 "$INSTALL_DIR/bin" "$INSTALL_DIR/modules" "$BIN_DIR"
 run_privileged install -m 0755 "$SOURCE_DIR/bin/snorlaxd" "$INSTALL_DIR/bin/snorlaxd"
 run_privileged install -m 0755 "$SOURCE_DIR/bin/snorlaxd-update" "$INSTALL_DIR/bin/snorlaxd-update"
+run_privileged install -m 0755 "$SOURCE_DIR/bin/snorlaxd-backup" "$INSTALL_DIR/bin/snorlaxd-backup"
 for source_file in "$SOURCE_DIR"/modules/*.sh "$SOURCE_DIR"/modules/*.py; do
     [[ -f "$source_file" ]] || continue
     mode=0644
@@ -240,6 +241,12 @@ printf '#!/usr/bin/env bash\nexport SNORLAXD_STATE_DIR=%q\nexport SNORLAXD_INSTA
 run_privileged install -m 0755 "$update_wrapper" "$BIN_DIR/snorlaxd-update"
 rm -f "$update_wrapper"
 
+backup_wrapper="$(mktemp)"
+printf '#!/usr/bin/env bash\nexport SNORLAXD_STATE_DIR=%q\nexec %q "$@"\n' \
+    "$STATE_DIR" "$INSTALL_DIR/bin/snorlaxd-backup" > "$backup_wrapper"
+run_privileged install -m 0755 "$backup_wrapper" "$BIN_DIR/snorlaxd-backup"
+rm -f "$backup_wrapper"
+
 if ((INSTALL_SERVICE)); then
     service_file="$(mktemp)"
     sed -e "s/@SERVICE_USER@/$SERVICE_USER/g" \
@@ -253,9 +260,23 @@ if ((INSTALL_SERVICE)); then
         /etc/systemd/system/snorlaxd-update.timer
     run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-update-check.service" \
         /etc/systemd/system/snorlaxd-update-check.service
+    health_check_service_file="$(mktemp)"
+    sed -e "s/@SERVICE_USER@/$SERVICE_USER/g" \
+        -e "s/@SERVICE_GROUP@/$SERVICE_GROUP/g" \
+        "$SOURCE_DIR/systemd/snorlaxd-health-check.service" > "$health_check_service_file"
+    run_privileged install -m 0644 "$health_check_service_file" /etc/systemd/system/snorlaxd-health-check.service
+    rm -f "$health_check_service_file"
+    run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-health-check.timer" \
+        /etc/systemd/system/snorlaxd-health-check.timer
+    run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-backup.service" \
+        /etc/systemd/system/snorlaxd-backup.service
+    run_privileged install -m 0644 "$SOURCE_DIR/systemd/snorlaxd-backup.timer" \
+        /etc/systemd/system/snorlaxd-backup.timer
     run_privileged systemctl daemon-reload
     run_privileged systemctl enable snorlaxd.service
     run_privileged systemctl enable snorlaxd-update-check.service
+    run_privileged systemctl enable --now snorlaxd-health-check.timer
+    run_privileged systemctl enable --now snorlaxd-backup.timer
     auto_update_value="$(sed -n 's/^[[:space:]]*SNORLAXD_AUTO_UPDATE[[:space:]]*=[[:space:]]*//p' "$STATE_DIR/config.env" | tail -n 1)"
     auto_update_value="${auto_update_value%\"}"
     auto_update_value="${auto_update_value#\"}"
@@ -273,6 +294,8 @@ echo "Installation complete."
 echo "Review the server-specific settings in $STATE_DIR/config.env before starting Snorlaxd."
 if ((INSTALL_SERVICE)); then
     echo "Daily Snorlaxd updates follow SNORLAXD_AUTO_UPDATE in $STATE_DIR/config.env."
+    echo "Daily read-only storage and pipeline checks run via snorlaxd-health-check.timer."
+    echo "Daily root-only GFS backups run via snorlaxd-backup.timer."
     echo "Start or restart the service with: sudo systemctl restart snorlaxd.service"
 else
     echo "Run with: $BIN_DIR/snorlaxd"

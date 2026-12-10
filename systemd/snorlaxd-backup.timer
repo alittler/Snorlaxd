@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Snorlaxd GFS backup
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=snorlaxd-backup.service
+
+[Install]
+WantedBy=timers.target

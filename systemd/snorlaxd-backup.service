@@ -1,0 +1,8 @@
+[Unit]
+Description=Create Snorlaxd GFS backup snapshots
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/bin/snorlaxd-backup run

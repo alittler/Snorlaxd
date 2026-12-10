@@ -23,8 +23,9 @@ update checks are enabled by default; Linux package upgrades are not automatic.
 
 Install other runtime tools separately as needed: FileBot for sorting, `curl`
 and `jq` for qBittorrent/media-server API actions, and Python 3 with `requests`
-and `ffprobe` for subtitle audits. The installer reports missing optional
-tools; it does not install those packages or FileBot.
+and `ffprobe` for subtitle audits. `smartmontools` enables optional SMART disk
+health reporting. The installer reports missing optional tools; it does not
+install those packages or FileBot.
 
 ## Updates and notifications
 
@@ -32,8 +33,9 @@ The main menu's **Mounted Drives & Pipeline** section shows the detected Linux
 distribution. The **Software Updates** section shows the number of available
 Linux package updates and whether a Snorlaxd update is available. The Snorlaxd
 count checks GitHub without installing anything. The Software Updates page
-shows the installed and latest abbreviated commit IDs, the daily auto-update
-state, and relevant update counts. Linux package updates use apt on
+shows the installed abbreviated commit ID, last-updated time, daily
+auto-update state, and update counts. The status bar shows Snorlaxd update
+availability. Linux package updates use apt on
 Debian/Ubuntu, dnf or yum on Fedora/RHEL-family distributions, pacman on Arch,
 apk on Alpine, and zypper on openSUSE. They run only when explicitly requested;
 the updater does not reboot the server. Linux and combined updates can be
@@ -48,6 +50,25 @@ The qBittorrent Downloads submenu contains options to add an HTTP(S) torrent
 URL or magnet link and to download a test torrent. Library & Folder Maintenance
 contains the option to permanently clear the configured Finished folder; it
 requires typing the full folder path to confirm, and the folder itself is kept.
+
+Diagnostics includes a read-only Storage & Pipeline Health Check. It checks
+filesystem capacity (warning at 85%, critical at 95% by default), configured
+tracked mounts, available SMART and filesystem scrub status, qBittorrent stalled
+downloads, configured Plex/Jellyfin APIs, and the latest FileBot sort result.
+Daily checks run from a systemd timer and retain 30 days of storage samples to
+estimate time to full. NTFY alerts are rate-limited to once per 24 hours while
+an issue persists and send a recovery notice when checks become healthy. SMART
+and scrub checks only report status; they do not start tests or scrubs. Live
+sorting is paused if Root has less than 5 GiB free, while cleanup and
+administrative controls remain available. Configure
+`SNORLAXD_STORAGE_WARN_PERCENT`, `SNORLAXD_STORAGE_CRITICAL_PERCENT`,
+`SNORLAXD_ROOT_MIN_FREE_GIB`, and
+`SNORLAXD_HEALTH_ALERT_COOLDOWN_HOURS` in `config.env` to change these defaults.
+GFS state backups are stored root-only in `/var/backups/snorlaxd`: 25 daily,
+12 weekly, and 12 monthly archives. The installer enables a daily systemd
+timer, and Configuration & Backups offers manual backup and snapshot listing.
+The archives include the server's `config.env` and should be treated as
+secret-bearing data.
 
 Set `NTFY_TOPIC` in `/var/lib/snorlaxd/config.env` to receive NTFY messages when
 updates are installed or an update run fails. Set `NTFY_SERVER` to use a
@@ -77,10 +98,21 @@ existing `config.env` or delete runtime data.
 ## Preview local edits on AndrewNAS
 
 Save your edits, then run `./preview.sh` from your Mac in the checkout. It syncs
-`bin/snorlaxd` and `modules/mounts-module.sh` to `/tmp/snorlaxd-preview` on
-AndrewNAS, then launches the preview using the server's existing
-`/var/lib/snorlaxd` configuration. Use `[00]` to exit; other menu actions can
-affect the server.
+the preview scripts and required modules to `/tmp/snorlaxd-preview` on
+AndrewNAS, then launches them using the server's existing `/var/lib/snorlaxd`
+configuration. On the Software Updates page, the update status shows the live
+installation versus GitHub; a separate line shows the local preview source
+commit and marks uncommitted edits. In the preview, `[RR]` exits the remote
+menu and reruns `./preview.sh` locally to resync and relaunch. `[GP]` is available
+when launched through `./preview.sh` and asks the Mac checkout to push to the
+configured Git upstream. If local changes exist, it shows `git status` and asks
+before staging and committing all listed changes; you provide the commit
+message. Declining cancels without committing or pushing. A preview launched
+manually over SSH cannot commit or push the Mac checkout.
+The preview version is the current Git commit count, so a new commit advances
+it; pushing the same commit again does not. The version and abbreviated source
+commit appear on the Software Updates page, and the version is also shown on
+the preview's main menu. `[00]` exits. Other menu actions can affect the server.
 
 ## Shared files and server-specific files
 
@@ -97,10 +129,13 @@ Keep `/var/lib/snorlaxd` server-specific and out of Git. It contains:
 - `snorlaxd.log`, `filebot_amc.log`, and `watcher.log`: runtime logs.
 - Other runtime metadata, config test backups, or backup files generated by the
   script.
+- GFS snapshots are stored separately in `/var/backups/snorlaxd`, outside this
+  state directory.
 
 The Mounted Drives & Pipeline header discovers unique, currently mounted
 filesystems referenced by the configured media and download paths. It displays
-their actual mountpoints and omits paths that are not mounted.
+the target host, available and used space on the `Root` filesystem, then the
+configured media mountpoints. Paths that are not mounted are omitted.
 
 Back up this state directory separately for each server. The installer preserves
 its contents and repairs ownership for the service account.

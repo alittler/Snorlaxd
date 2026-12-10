@@ -1,0 +1,12 @@
+[Unit]
+Description=Snorlaxd storage and media pipeline health check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
+WorkingDirectory=/
+ExecStart=/usr/local/bin/snorlaxd --health-check
+TimeoutStartSec=5min

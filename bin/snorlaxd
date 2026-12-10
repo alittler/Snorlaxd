@@ -29,6 +29,7 @@ BACKUP_ENGINE="${APP_DIR}/modules/backup-engine.sh"
 SUB_SCANNER="${APP_DIR}/modules/sub_scanner.py"
 UNDO_SCRIPT="${APP_DIR}/modules/undo_renames.sh"
 LINUX_UPDATES_MODULE="${APP_DIR}/modules/linux-updates.sh"
+HEALTH_CHECKS_MODULE="${APP_DIR}/modules/health-checks.sh"
 
 # ==============================================================================
 # COLORS & UI HELPERS
@@ -156,6 +157,7 @@ MUSIC_OUT="${MUSIC_DIR:-/mnt/Media/Music}"
 [ -f "$QBT_MODULE" ]    && source "$QBT_MODULE"
 [ -f "$BACKUP_MODULE" ] && source "$BACKUP_MODULE"
 [ -f "$LINUX_UPDATES_MODULE" ] && source "$LINUX_UPDATES_MODULE"
+[ -f "$HEALTH_CHECKS_MODULE" ] && source "$HEALTH_CHECKS_MODULE"
 
 # ==============================================================================
 # HEADER & COMPACT STATUS BAR
@@ -191,7 +193,7 @@ get_snorlaxd_update_status() {
         SNORLAXD_UPDATE_VERSION_STATUS="check failed"
     elif version_pair=$("$update_runner" --version-status --snorlaxd-only) && [[ "$version_pair" =~ $version_pattern ]]; then
         local installed_version="${BASH_REMATCH[1]}" latest_version="${BASH_REMATCH[2]}"
-        SNORLAXD_UPDATE_VERSION_STATUS="${installed_version:0:12} -> ${latest_version:0:12}"
+        SNORLAXD_UPDATE_VERSION_STATUS="${installed_version:0:12}"
         if [[ "$installed_version" == "$latest_version" ]]; then
             SNORLAXD_UPDATE_COUNT="0"
         else
@@ -229,11 +231,62 @@ get_linux_package_update_status() {
     fi
 }
 
+storage_usage_color() {
+    local used_percent="$1"
+    local warning_percent="${SNORLAXD_STORAGE_WARN_PERCENT:-85}"
+    local critical_percent="${SNORLAXD_STORAGE_CRITICAL_PERCENT:-95}"
+
+    if [[ ! "$used_percent" =~ ^[0-9]+$ ||
+        ! "$warning_percent" =~ ^[0-9]+$ ||
+        ! "$critical_percent" =~ ^[0-9]+$ ]]; then
+        printf '%s' "$RE"
+        return
+    fi
+    warning_percent=$((10#$warning_percent))
+    critical_percent=$((10#$critical_percent))
+    if ((warning_percent < 1 || critical_percent > 100 || warning_percent >= critical_percent)); then
+        printf '%s' "$RE"
+    elif ((used_percent >= critical_percent)); then
+        printf '%s' "$RE"
+    elif ((used_percent >= warning_percent)); then
+        printf '%s' "$YE"
+    else
+        printf '%s' "$GR"
+    fi
+}
+
+root_storage_guard() {
+    local minimum_gib="${SNORLAXD_ROOT_MIN_FREE_GIB:-5}"
+    local available_kib available_human
+
+    if [[ ! "$minimum_gib" =~ ^[0-9]+$ ]]; then
+        fail "SNORLAXD_ROOT_MIN_FREE_GIB must be a positive whole number; refusing to start a live sort."
+        return 1
+    fi
+    minimum_gib=$((10#$minimum_gib))
+    if ((minimum_gib < 1 || minimum_gib > 1000000)); then
+        fail "SNORLAXD_ROOT_MIN_FREE_GIB must be between 1 and 1000000; refusing to start a live sort."
+        return 1
+    fi
+
+    available_kib="$(df -Pk / 2>/dev/null | awk 'NR == 2 {print $4}')"
+    if [[ ! "$available_kib" =~ ^[0-9]+$ ]]; then
+        fail "Could not determine Root free space; refusing to start a live sort."
+        return 1
+    fi
+    if ((available_kib < minimum_gib * 1024 * 1024)); then
+        available_human="$(df -hP / 2>/dev/null | awk 'NR == 2 {print $4}')"
+        fail "Live sorting paused: Root has ${available_human:-unknown} free, below the ${minimum_gib} GiB safety floor. Free Root space or clear the Finished folder."
+        return 1
+    fi
+    return 0
+}
+
 show_main_header() {
     clear
     local qbt_display="${QBT_HOST:-http://localhost:8133}"
-    local auto_value auto_status auto_color
-    local linux_package_status linux_package_color
+    local linux_distribution_status
+    local root_filesystem="" root_status root_used_percent root_color
     local configured_mounts_output="" mount_point drive_status drive_color discovery_error=""
     local mounted_count=0
     local -a configured_mounts=() mounted_mounts=()
@@ -265,26 +318,28 @@ show_main_header() {
         done
         mounted_count=${#mounted_mounts[@]}
     fi
-    auto_value="$(printf '%s' "${SNORLAXD_AUTO_UPDATE:-true}" | tr '[:upper:]' '[:lower:]')"
-    if [[ "$auto_value" == "true" || "$auto_value" == "1" || "$auto_value" == "yes" ]]; then
-        auto_status="ENABLED"
-        auto_color="$GR"
-    else
-        auto_status="DISABLED"
-        auto_color="$RE"
-    fi
-    get_linux_package_update_status
-    linux_package_status="$LINUX_PACKAGE_UPDATE_STATUS"
     linux_detect_package_manager
-    local linux_distribution_status="${LINUX_DISTRO_NAME} (${LINUX_PACKAGE_MANAGER:-unsupported package manager})"
-    case "$linux_package_status" in
-        "Up to date") linux_package_color="$GR" ;;
-        *" available") linux_package_color="$YE" ;;
-        *) linux_package_color="$RE" ;;
-    esac
+    linux_distribution_status="${LINUX_DISTRO_NAME} (${LINUX_PACKAGE_MANAGER:-unsupported package manager})"
+    if command -v findmnt >/dev/null 2>&1 &&
+        root_filesystem="$(findmnt --noheadings --output SOURCE --target / 2>/dev/null | head -n 1 | tr -d '\r\n')" &&
+        [[ -n "$root_filesystem" ]]; then
+        root_status="$(df -hP / 2>/dev/null | awk 'NR == 2 {print $4 " available (" $5 " used)"}')"
+        root_used_percent="$(df -P / 2>/dev/null | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')"
+        if [[ -n "$root_status" && "$root_used_percent" =~ ^[0-9]+$ ]]; then
+            root_color="$(storage_usage_color "$root_used_percent")"
+        else
+            root_status="${root_filesystem}: space unavailable"
+            root_color="$RE"
+        fi
+    else
+        root_status="root filesystem unavailable"
+        root_color="$RE"
+    fi
 
-    local -a row_labels=("    cd /Users/alittler/Developer/Snorlaxd
-    ./preview.sh") row_values=("$qbt_display") row_colors=("$CY")
+    local -a row_labels=("Target Host" "Root")
+    local -a row_values=("$qbt_display" "$root_status")
+    local -a row_colors=("$CY" "$root_color")
+    local drive_used_percent
     if [[ -n "$discovery_error" ]]; then
         row_labels+=("Mount discovery")
         row_values+=("$discovery_error")
@@ -292,8 +347,9 @@ show_main_header() {
     else
         for mount_point in "${mounted_mounts[@]}"; do
             drive_status=$(df -hP "$mount_point" 2>/dev/null | awk 'NR == 2 {print $4 " available (" $5 " used)"}')
-            if [[ -n "$drive_status" ]]; then
-                drive_color="$GR"
+            drive_used_percent="$(df -P "$mount_point" 2>/dev/null | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')"
+            if [[ -n "$drive_status" && "$drive_used_percent" =~ ^[0-9]+$ ]]; then
+                drive_color="$(storage_usage_color "$drive_used_percent")"
             else
                 drive_status="capacity unavailable"
                 drive_color="$RE"
@@ -308,9 +364,9 @@ show_main_header() {
             row_colors+=("$RE")
         fi
     fi
-    row_labels+=("Linux distribution" "Snorlaxd updates" "Server updates")
-    row_values+=("$linux_distribution_status" "$auto_status" "$linux_package_status")
-    row_colors+=("$CY" "$auto_color" "$linux_package_color")
+    row_labels+=("Linux distribution")
+    row_values+=("$linux_distribution_status")
+    row_colors+=("$CY")
 
     local title=" MOUNTED DRIVES & PIPELINE "
     local box_width=74 label_column_width=0 value_column_width
@@ -349,17 +405,8 @@ show_main_header() {
 }
 
 print_header() {
+    get_snorlaxd_update_status
     show_main_header
-
-    local script_last_run="Never"
-    if [ -f "$SCRIPT_PATH" ]; then
-        script_last_run=$(stat -c %y "$SCRIPT_PATH" 2>/dev/null | cut -d'.' -f1)
-    fi
-
-    local compact_ts="Never"
-    if [[ "$script_last_run" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]][0-9]{2}:[0-9]{2} ]]; then
-        compact_ts="${script_last_run:5:2}-${script_last_run:8:2}-${script_last_run:11:2}:${script_last_run:14:2}"
-    fi
 
     local cfg_short="${RE}cfg:NONE${N}"
     if [[ -f "$ENV_FILE" ]]; then
@@ -401,7 +448,14 @@ print_header() {
         notify_short="${GR}ntfy:ON${N}"
     fi
 
-    echo -e "  ${WH}${compact_ts}${N} ${DI}|${N} ${cfg_short} ${DI}|${N} ${chmod_short} ${DI}|${N} ${fb_short} ${DI}|${N} ${inotify_short} ${DI}|${N} ${watcher_short} ${DI}|${N} ${notify_short}"
+    local snorlaxd_update_short
+    case "$SNORLAXD_UPDATE_COUNT" in
+        0) snorlaxd_update_short="${GR}snorlaxd:UP${N}" ;;
+        1) snorlaxd_update_short="${YE}snorlaxd:NEW${N}" ;;
+        *) snorlaxd_update_short="${RE}snorlaxd:NA${N}" ;;
+    esac
+
+    echo -e "  ${cfg_short} ${DI}|${N} ${chmod_short} ${DI}|${N} ${fb_short} ${DI}|${N} ${inotify_short} ${DI}|${N} ${watcher_short} ${DI}|${N} ${notify_short} ${DI}|${N} ${snorlaxd_update_short}"
     divider
     blank
 }
@@ -429,6 +483,10 @@ run_sort() {
     local fb_action="${DEFAULT_ACTION:-move}"
     local fb_conflict="${DEFAULT_CONFLICT:-auto}"
     local exclude_args=()
+
+    if [[ "$mode" != "dry" ]] && ! root_storage_guard; then
+        return 1
+    fi
 
     if [[ "$mode" == "dry" ]]; then
         fb_action="test"
@@ -766,6 +824,7 @@ menu_diagnostics_tests() {
         echo -e "   ${CY}[2]${N} Break config.env Vars to TEST_<VAR> / Undo"
         echo -e "   ${CY}[3]${N} Check USB Device Runtime Power States"
         echo -e "   ${CY}[4]${N} View Pipeline Logs"
+        echo -e "   ${CY}[5]${N} Run Storage & Pipeline Health Check"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         show_last_action
@@ -798,6 +857,15 @@ menu_diagnostics_tests() {
                 fi
                 ;;
             4) run_tracked_action "[10.4] View pipeline logs" view_logs ;;
+            5)
+                if declare -F health_check_run >/dev/null 2>&1; then
+                    run_tracked_action "[10.5] Health check" health_check_run
+                    pause
+                else
+                    fail "Health checks module is not installed."
+                    pause
+                fi
+                ;;
             0|"") return 0 ;;
             *) warn "Invalid selection." ; sleep 1 ;;
         esac
@@ -815,6 +883,32 @@ show_usb_runtime_power() {
             "$(cat "$dev/product" 2>/dev/null || echo "USB Device")"
     done
     pause
+}
+
+run_gfs_backup_action() {
+    local action="$1"
+    local backup_script="${APP_DIR}/bin/snorlaxd-backup"
+
+    if [[ ! -x "$backup_script" ]]; then
+        fail "GFS backup command is missing: ${backup_script}."
+        return 1
+    fi
+    if ((EUID == 0)); then
+        SNORLAXD_STATE_DIR="$SYS_DIR" "$backup_script" "$action"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo env SNORLAXD_STATE_DIR="$SYS_DIR" "$backup_script" "$action"
+    else
+        fail "sudo is required to access root-only GFS backups."
+        return 1
+    fi
+}
+
+run_gfs_backup() {
+    run_gfs_backup_action run
+}
+
+list_gfs_backups() {
+    run_gfs_backup_action list
 }
 
 menu_config_backups() {
@@ -1004,7 +1098,20 @@ run_update_now() {
 menu_updates() {
     while true; do
         print_header
-        echo -e "  ${WH}12. SOFTWARE UPDATES${N}"
+        local installed_update_display=""
+        if [[ "$SNORLAXD_UPDATE_VERSION_STATUS" =~ ^[[:xdigit:]]{12}$ ]]; then
+            installed_update_display=" (${SNORLAXD_UPDATE_VERSION_STATUS})"
+        fi
+        local script_last_run="Never"
+        if [[ -f "$SCRIPT_PATH" ]]; then
+            script_last_run="$(stat -c %y "$SCRIPT_PATH" 2>/dev/null | cut -d'.' -f1)"
+        fi
+        local last_updated_display="Never"
+        if [[ "$script_last_run" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]][0-9]{2}:[0-9]{2} ]]; then
+            last_updated_display="${script_last_run:5:2}-${script_last_run:8:2}-${script_last_run:11:2}:${script_last_run:14:2}"
+        fi
+        echo -e "  ${WH}12. SOFTWARE UPDATES${installed_update_display}${N}"
+        echo -e "   ${DI}Last Updated: ${last_updated_display}${N}"
         divider
         get_linux_package_update_status
         get_snorlaxd_update_status
@@ -1029,11 +1136,21 @@ menu_updates() {
             auto_update_display="DISABLED"
             auto_update_color="$RE"
         fi
-        echo -e "   ${CY}[1]${N} Force Snorlaxd update now (${YE}${SNORLAXD_UPDATE_VERSION_STATUS}${N})"
-        echo -e "   ${CY}[2]${N} Toggle daily Snorlaxd auto-updates (${YE}${auto_update_color}${auto_update_display}${YE}${N})"
-        echo -e "   ${CY}[3]${N} Check GitHub version now (no install) (${YE}(${snorlaxd_update_display}${N})"
-        echo -e "   ${CY}[4]${N} Force Linux package updates now (${YE}${linux_update_display}${N})"
-        echo -e "   ${CY}[5]${N} Force both updates now (${YE}Snorlaxd: ${snorlaxd_update_display}; Linux: ${linux_update_display}${N})"
+        echo -e "   ${CY}[1]${N} Force Snorlaxd update now"
+        if [[ "${SNORLAXD_PREVIEW_SOURCE_VERSION:-}" =~ ^[[:xdigit:]]{40}$ ]]; then
+            local preview_source_display="${SNORLAXD_PREVIEW_SOURCE_VERSION:0:12}"
+            if [[ "${SNORLAXD_PREVIEW_SOURCE_DIRTY:-false}" == "true" ]]; then
+                preview_source_display+=" (local edits)"
+            fi
+            if [[ "${SNORLAXD_PREVIEW_VERSION:-}" =~ ^[0-9]+$ ]]; then
+                echo -e "      ${YE}Preview version: ${SNORLAXD_PREVIEW_VERSION} (Git commit count)${N}"
+            fi
+            echo -e "      ${YE}Preview source: ${preview_source_display}${N}"
+        fi
+        echo -e "   ${CY}[2]${N} Toggle daily Snorlaxd auto-updates ${YE}(${auto_update_color}${auto_update_display}${YE})${N}"
+        echo -e "   ${CY}[3]${N} Check GitHub version now (no install) ${YE}(${snorlaxd_update_display})${N}"
+        echo -e "   ${CY}[4]${N} Force Linux package updates now ${YE}(${linux_update_display})${N}"
+        echo -e "   ${CY}[5]${N} Force both updates now"
         echo -e "   ${CY}[6]${N} View recent update log"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
@@ -1155,6 +1272,13 @@ main_menu() {
         echo -e "   ${CY}[12]${N} Software Updates${update_count_suffix} ${YE}>>${N}"
         divider
         echo -e "   ${DI}[00] Exit${N}   ${CY}[RR] Restart${N}"
+        if [[ "${SNORLAXD_PREVIEW_MODE:-false}" == "true" &&
+            "${SNORLAXD_PREVIEW_GIT_HELPER:-false}" == "true" ]]; then
+            echo -e "   ${CY}[GP] Push to Git (commit if needed)${N}"
+            if [[ "${SNORLAXD_PREVIEW_VERSION:-}" =~ ^[0-9]+$ ]]; then
+                echo -e "   ${YE}Preview version: ${SNORLAXD_PREVIEW_VERSION}${N}"
+            fi
+        fi
         blank
         show_last_action
         printf "   ${WH}SELECT OPTION:${N} "
@@ -1191,8 +1315,30 @@ main_menu() {
             11)   menu_config_backups ;;
             12)   menu_updates ;;
             r|R|rr|RR)
+                if [[ "${SNORLAXD_PREVIEW_MODE:-false}" == "true" ]]; then
+                    info "Exiting preview to resync and relaunch ./preview.sh..."
+                    exit 75
+                fi
                 ok "Restarting FileBot Media Pipeline Wizard..."
                 exec bash "$SCRIPT_PATH"
+                ;;
+            gp|GP)
+                if [[ "${SNORLAXD_PREVIEW_MODE:-false}" != "true" ||
+                    "${SNORLAXD_PREVIEW_GIT_HELPER:-false}" != "true" ]]; then
+                    warn "Push to Git requires launching the preview with ./preview.sh from the Mac checkout."
+                    pause
+                    continue
+                fi
+                if [[ "${SNORLAXD_PREVIEW_SOURCE_DIRTY:-false}" == "true" ]]; then
+                    warn "The Mac launcher can ask you to commit local changes before pushing."
+                fi
+                printf "   Push to the current branch's configured upstream? (y/N): "
+                read -r push_confirm
+                if [[ "$push_confirm" =~ ^[Yy]$ ]]; then
+                    info "Exiting preview to push committed changes from the Mac checkout..."
+                    exit 76
+                fi
+                info "Git push cancelled."
                 ;;
             0|00|q|Q)
                 ok "Exiting."
@@ -1228,6 +1374,14 @@ ensure_background_watcher() {
 }
 
 case "${1:-}" in
+    --health-check)
+        if declare -F health_check_run >/dev/null 2>&1; then
+            health_check_run
+            exit $?
+        fi
+        echo "Health checks module is not installed." >&2
+        exit 1
+        ;;
     run)
         [ -n "${2:-}" ] && WATCH_DIR="$2"
         ensure_background_watcher
