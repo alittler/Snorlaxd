@@ -55,12 +55,13 @@ Diagnostics includes a read-only Storage & Pipeline Health Check. It checks
 filesystem capacity (warning at 85%, critical at 95% by default), configured
 tracked mounts, available SMART and filesystem scrub status, qBittorrent stalled
 downloads, configured Plex/Jellyfin APIs, and the latest FileBot sort result.
-Daily checks run from a systemd timer and retain 30 days of storage samples to
-estimate time to full. NTFY alerts are rate-limited to once per 24 hours while
-an issue persists and send a recovery notice when checks become healthy. SMART
-and scrub checks only report status; they do not start tests or scrubs. Live
-sorting is paused if Root has less than 5 GiB free, while cleanup and
-administrative controls remain available. Configure
+Checks run every 15 minutes from a systemd timer and retain 30 days of storage
+samples to estimate time to full. NTFY alerts are rate-limited to once per 24
+hours while an issue persists, but a Root critical-full alert is sent immediately
+even if that cooldown is active. A recovery notice is sent when checks become
+healthy. SMART and scrub checks only report status; they do not start tests or
+scrubs. Live sorting is paused if Root has less than 5 GiB free, while cleanup
+and administrative controls remain available. Configure
 `SNORLAXD_STORAGE_WARN_PERCENT`, `SNORLAXD_STORAGE_CRITICAL_PERCENT`,
 `SNORLAXD_ROOT_MIN_FREE_GIB`, and
 `SNORLAXD_HEALTH_ALERT_COOLDOWN_HOURS` in `config.env` to change these defaults.
@@ -70,10 +71,10 @@ timer, and Configuration & Backups offers manual backup and snapshot listing.
 The archives include the server's `config.env` and should be treated as
 secret-bearing data.
 
-Set `NTFY_TOPIC` in `/var/lib/snorlaxd/config.env` to receive NTFY messages when
-updates are installed or an update run fails. Set `NTFY_SERVER` to use a
-self-hosted NTFY server. No message is sent for a daily check when Snorlaxd is
-already current.
+Set `NTFY_TOPIC` in `/var/lib/snorlaxd/config.env` to receive NTFY messages for
+health alerts, update installations, or update failures. Set `NTFY_SERVER` to
+use a self-hosted NTFY server. No message is sent for an update check when
+Snorlaxd is already current.
 
 Review `/var/lib/snorlaxd/config.env` and set server-specific paths and API
 credentials before starting the service:
@@ -109,10 +110,11 @@ configured Git upstream. If local changes exist, it shows `git status` and asks
 before staging and committing all listed changes; you provide the commit
 message. Declining cancels without committing or pushing. A preview launched
 manually over SSH cannot commit or push the Mac checkout.
-The preview version is the current Git commit count, so a new commit advances
-it; pushing the same commit again does not. The version and abbreviated source
-commit appear on the Software Updates page, and the version is also shown on
-the preview's main menu. `[00]` exits. Other menu actions can affect the server.
+The preview version combines the Git commit count with a fingerprint of the
+files being previewed, so edits change it before they are committed. The version
+and abbreviated source commit appear on the Software Updates page, and the
+version is also shown on the preview's main menu. `[00]` exits. Other menu
+actions can affect the server.
 
 ## Shared files and server-specific files
 

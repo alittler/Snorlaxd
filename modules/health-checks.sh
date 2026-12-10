@@ -105,11 +105,12 @@ health_check_send_notification() {
 health_check_write_alert_state() {
     local state="$1"
     local notified_at="$2"
+    local severity="${3:-}"
     local state_file="${SYS_DIR}/health-alert-state"
     local temp_file
 
     temp_file="$(mktemp "${state_file}.tmp.XXXXXX")" || return 1
-    if ! printf '%s\t%s\n' "$state" "$notified_at" > "$temp_file" ||
+    if ! printf '%s\t%s\t%s\n' "$state" "$notified_at" "$severity" > "$temp_file" ||
         ! mv -f -- "$temp_file" "$state_file"; then
         rm -f -- "$temp_file"
         return 1
@@ -121,7 +122,8 @@ health_check_handle_alerts() {
 
     local cooldown_hours="${SNORLAXD_HEALTH_ALERT_COOLDOWN_HOURS:-24}"
     local state_file="${SYS_DIR}/health-alert-state"
-    local previous_state="" previous_notification="" now should_notify=0
+    local previous_state="" previous_notification="" previous_severity=""
+    local current_severity="issue" now should_notify=0
 
     if [[ ! "$cooldown_hours" =~ ^[0-9]+$ ]]; then
         cooldown_hours=24
@@ -132,27 +134,41 @@ health_check_handle_alerts() {
         fi
     fi
     if [[ -r "$state_file" ]]; then
-        IFS=$'\t' read -r previous_state previous_notification < "$state_file" || true
+        IFS=$'\t' read -r previous_state previous_notification previous_severity < "$state_file" || true
     fi
     now="$(date +%s)"
 
     if ((HEALTH_CHECK_ISSUES)); then
+        if ((HEALTH_CHECK_ROOT_CRITICAL)); then
+            current_severity="root-critical"
+        fi
         if [[ "$previous_state" != "issue" || ! "$previous_notification" =~ ^[0-9]+$ ]] ||
             ((now >= previous_notification + cooldown_hours * 3600)); then
             should_notify=1
         fi
+        if [[ "$current_severity" == "root-critical" && "$previous_severity" != "root-critical" ]]; then
+            should_notify=1
+        fi
         if ((should_notify)); then
-            if ! health_check_send_notification "Snorlaxd health alert" \
+            local title="Snorlaxd health alert"
+            if [[ "$current_severity" == "root-critical" ]]; then
+                title="Snorlaxd critical storage alert"
+            fi
+            if ! health_check_send_notification "$title" \
                 "Health check found ${HEALTH_CHECK_ISSUES} issue(s):"$'\n'"${HEALTH_CHECK_ISSUE_SUMMARY}"; then
                 printf '   %b[ WARN ]%b Could not send the health alert to NTFY.\n' "$YE" "$N" >&2
                 return 1
             fi
-            if ! health_check_write_alert_state issue "$now"; then
+            if ! health_check_write_alert_state issue "$now" "$current_severity"; then
                 printf '   %b[ WARN ]%b Could not save health alert cooldown state.\n' "$YE" "$N" >&2
                 return 1
             fi
             health_check_report_info "Health alert sent to the configured NTFY topic."
         else
+            if ! health_check_write_alert_state issue "$previous_notification" "$current_severity"; then
+                printf '   %b[ WARN ]%b Could not save health alert state.\n' "$YE" "$N" >&2
+                return 1
+            fi
             health_check_report_info "Repeat health alert suppressed by the ${cooldown_hours}-hour cooldown."
         fi
     elif [[ "$previous_state" == "issue" ]]; then
@@ -242,6 +258,9 @@ health_check_storage() {
         else
             if ((used_percent >= critical_percent)); then
                 health_check_report_issue "${label} is critically full: ${disk_status}."
+                if [[ "$mount_point" == "/" ]]; then
+                    HEALTH_CHECK_ROOT_CRITICAL=1
+                fi
             elif ((used_percent >= warning_percent)); then
                 health_check_report_issue "${label} is running low: ${disk_status}."
             else
@@ -393,6 +412,7 @@ health_check_run() {
     local notification_status=0
     HEALTH_CHECK_ISSUES=0
     HEALTH_CHECK_ISSUE_SUMMARY=""
+    HEALTH_CHECK_ROOT_CRITICAL=0
     printf '  %bSTORAGE & PIPELINE HEALTH CHECK%b\n' "$WH" "$N"
     divider
 

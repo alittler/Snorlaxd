@@ -18,27 +18,45 @@ while true; do
         echo "Could not determine the preview source commit." >&2
         exit 1
     fi
-    PREVIEW_VERSION="$(git -C "$SCRIPT_DIR" rev-list --count HEAD)"
-    if [[ ! "$PREVIEW_VERSION" =~ ^[0-9]+$ ]]; then
+    PREVIEW_COMMIT_COUNT="$(git -C "$SCRIPT_DIR" rev-list --count HEAD)"
+    if [[ ! "$PREVIEW_COMMIT_COUNT" =~ ^[0-9]+$ ]]; then
         echo "Could not determine the preview commit count." >&2
         exit 1
     fi
+    preview_files=(
+        bin/snorlaxd
+        bin/snorlaxd-update
+        bin/snorlaxd-backup
+        modules/mounts-module.sh
+        modules/linux-updates.sh
+        modules/qbt-module.sh
+        modules/health-checks.sh
+    )
+    PREVIEW_SOURCE_FINGERPRINT="$(
+        for preview_file in "${preview_files[@]}"; do
+            printf '%s\t' "$preview_file"
+            git -C "$SCRIPT_DIR" hash-object "$SCRIPT_DIR/$preview_file"
+        done | git -C "$SCRIPT_DIR" hash-object --stdin
+    )"
+    if [[ ! "$PREVIEW_SOURCE_FINGERPRINT" =~ ^[[:xdigit:]]{40}$ ]]; then
+        echo "Could not calculate the preview source fingerprint." >&2
+        exit 1
+    fi
+    PREVIEW_VERSION="${PREVIEW_COMMIT_COUNT}+${PREVIEW_SOURCE_FINGERPRINT:0:12}"
     PREVIEW_SOURCE_DIRTY=false
-    if [[ -n "$(git -C "$SCRIPT_DIR" status --porcelain -- \
-        bin/snorlaxd bin/snorlaxd-update bin/snorlaxd-backup modules/mounts-module.sh \
-        modules/linux-updates.sh modules/qbt-module.sh modules/health-checks.sh)" ]]; then
+    if [[ -n "$(git -C "$SCRIPT_DIR" status --porcelain -- "${preview_files[@]}")" ]]; then
         PREVIEW_SOURCE_DIRTY=true
     fi
 
     echo "With password-based SSH, expect two password prompts: one to sync the files and one to launch the preview."
-    printf 'bin/snorlaxd\0bin/snorlaxd-update\0bin/snorlaxd-backup\0modules/mounts-module.sh\0modules/linux-updates.sh\0modules/qbt-module.sh\0modules/health-checks.sh\0' |
+    printf '%s\0' "${preview_files[@]}" |
         rsync -az --from0 --files-from=- \
         --rsync-path="mkdir -p ${PREVIEW_DIR}/bin ${PREVIEW_DIR}/modules && rsync" \
         "$SCRIPT_DIR/" \
         "$PREVIEW_HOST:$PREVIEW_DIR/"
 
     echo "Preview synced to ${PREVIEW_HOST}:${PREVIEW_DIR}. The next password prompt launches it."
-    echo "Preview version: ${PREVIEW_VERSION} (Git commit count)"
+    echo "Preview version: ${PREVIEW_VERSION} (commit count + source fingerprint)"
     if [[ "$PREVIEW_SOURCE_DIRTY" == "true" ]]; then
         echo "Preview source commit: ${PREVIEW_SOURCE_VERSION:0:12} (local edits)"
     else

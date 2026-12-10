@@ -294,7 +294,7 @@ echo "Installation complete."
 echo "Review the server-specific settings in $STATE_DIR/config.env before starting Snorlaxd."
 if ((INSTALL_SERVICE)); then
     echo "Daily Snorlaxd updates follow SNORLAXD_AUTO_UPDATE in $STATE_DIR/config.env."
-    echo "Daily read-only storage and pipeline checks run via snorlaxd-health-check.timer."
+    echo "Read-only storage and pipeline checks run every 15 minutes via snorlaxd-health-check.timer."
     echo "Daily root-only GFS backups run via snorlaxd-backup.timer."
     echo "Start or restart the service with: sudo systemctl restart snorlaxd.service"
 else

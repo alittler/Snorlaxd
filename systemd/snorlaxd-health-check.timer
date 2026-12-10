@@ -1,10 +1,9 @@
 [Unit]
-Description=Daily Snorlaxd storage and pipeline health check
+Description=Snorlaxd storage and pipeline health check
 
 [Timer]
-OnCalendar=daily
-RandomizedDelaySec=15m
-Persistent=true
+OnBootSec=5m
+OnUnitActiveSec=15m
 Unit=snorlaxd-health-check.service
 
 [Install]
