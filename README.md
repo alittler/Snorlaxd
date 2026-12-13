@@ -50,11 +50,16 @@ The qBittorrent Downloads submenu contains options to add an HTTP(S) torrent
 URL or magnet link and to download a test torrent. Library & Folder Maintenance
 contains the option to permanently clear the configured Finished folder; it
 requires typing the full folder path to confirm, and the folder itself is kept.
+FileBot's processed-history exclude list prevents recopying items, and the sort
+output reports when items are kept out of the copy for that reason.
+NTFY alerts are sent when a live sort successfully moves or copies items; dry
+runs and sorts with no completed file operations do not send a sort alert.
 
 Diagnostics includes a read-only Storage & Pipeline Health Check. It checks
 filesystem capacity (warning at 85%, critical at 95% by default), configured
 tracked mounts, available SMART and filesystem scrub status, qBittorrent stalled
 downloads, configured Plex/Jellyfin APIs, and the latest FileBot sort result.
+Diagnostics also offers a test NTFY notification to verify the configured topic.
 Checks run every 15 minutes from a systemd timer and retain 30 days of storage
 samples to estimate time to full. NTFY alerts are rate-limited to once per 24
 hours while an issue persists, but a Root critical-full alert is sent immediately
@@ -72,9 +77,9 @@ The archives include the server's `config.env` and should be treated as
 secret-bearing data.
 
 Set `NTFY_TOPIC` in `/var/lib/snorlaxd/config.env` to receive NTFY messages for
-health alerts, update installations, or update failures. Set `NTFY_SERVER` to
-use a self-hosted NTFY server. No message is sent for an update check when
-Snorlaxd is already current.
+completed live sorts, health alerts, update installations, or update failures.
+Set `NTFY_SERVER` to use a self-hosted NTFY server. No message is sent for an
+update check when Snorlaxd is already current.
 
 Review `/var/lib/snorlaxd/config.env` and set server-specific paths and API
 credentials before starting the service:
@@ -96,25 +101,18 @@ To install from a checkout, run `./install.sh`. Available options:
 Re-running the installer updates shared program files. It does not replace an
 existing `config.env` or delete runtime data.
 
-## Preview local edits on AndrewNAS
+## Preview local edits on macOS
 
-Save your edits, then run `./preview.sh` from your Mac in the checkout. It syncs
-the preview scripts and required modules to `/tmp/snorlaxd-preview` on
-AndrewNAS, then launches them using the server's existing `/var/lib/snorlaxd`
-configuration. On the Software Updates page, the update status shows the live
-installation versus GitHub; a separate line shows the local preview source
-commit and marks uncommitted edits. In the preview, `[RR]` exits the remote
-menu and reruns `./preview.sh` locally to resync and relaunch. `[GP]` is available
-when launched through `./preview.sh` and asks the Mac checkout to push to the
-configured Git upstream. If local changes exist, it shows `git status` and asks
-before staging and committing all listed changes; you provide the commit
-message. Declining cancels without committing or pushing. A preview launched
-manually over SSH cannot commit or push the Mac checkout.
-The preview version combines the Git commit count with a fingerprint of the
-files being previewed, so edits change it before they are committed. The version
-and abbreviated source commit appear on the Software Updates page, and the
-version is also shown on the preview's main menu. `[00]` exits. Other menu
-actions can affect the server.
+Save your edits, then run `./preview.sh` from your Mac in the checkout. It runs
+the current checkout locally without syncing, committing, or pushing changes.
+The preview uses temporary state that is removed on exit. Its version combines
+the Git commit count with a fingerprint of the previewed files, so uncommitted
+edits change the version. The version and abbreviated source commit appear on
+the Software Updates page. `[RR]` restarts the local preview and `[00]` exits.
+This project is a terminal application intended for Linux; macOS can display the
+menu, but Linux-only operations may be unavailable. Menu actions may affect this
+Mac, so use the preview to inspect the interface rather than run maintenance
+actions.
 
 ## Shared files and server-specific files
 

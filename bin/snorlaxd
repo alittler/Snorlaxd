@@ -6,8 +6,8 @@
 
 set -u
 
-SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+SCRIPT_PATH="${SCRIPT_DIR}/$(basename -- "${BASH_SOURCE[0]}")"
 SCRIPT_NAME="$(basename "$SCRIPT_PATH" .sh)"
 APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SYS_DIR="${SNORLAXD_STATE_DIR:-${SCRIPT_DIR}/.${SCRIPT_NAME}}"
@@ -478,10 +478,44 @@ ensure_filebot_license() {
     rm -f "$tmp_lic"
 }
 
+send_ntfy_notification() {
+    local title="$1"
+    local message="$2"
+    local ntfy_server="${NTFY_SERVER:-https://ntfy.sh}"
+
+    if [[ -z "${NTFY_TOPIC:-}" ]]; then
+        warn "NTFY_TOPIC is not configured; notification was not sent."
+        return 1
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        warn "curl is unavailable; cannot send the NTFY notification."
+        return 1
+    fi
+    if ! curl -fsS --max-time 15 \
+        -H "Title: ${title}" \
+        --data-binary "$message" \
+        "${ntfy_server%/}/${NTFY_TOPIC}" >/dev/null; then
+        warn "Could not send the NTFY notification."
+        return 1
+    fi
+    return 0
+}
+
+test_ntfy_notification() {
+    local message="Test notification from Snorlaxd on $(hostname) at $(date '+%Y-%m-%d %H:%M:%S')."
+
+    if send_ntfy_notification "Snorlaxd notification test" "$message"; then
+        info "Test notification sent to the configured NTFY topic."
+    else
+        return 1
+    fi
+}
+
 run_sort() {
     local mode="${1:-live}" # dry | live | force
     local fb_action="${DEFAULT_ACTION:-move}"
     local fb_conflict="${DEFAULT_CONFLICT:-auto}"
+    local filebot_output sorted_items rc
     local exclude_args=()
 
     if [[ "$mode" != "dry" ]] && ! root_storage_guard; then
@@ -512,6 +546,12 @@ run_sort() {
         plex_def=(--def "plex=${plex_clean}:${PLEX_TOKEN}")
     fi
 
+    filebot_output="$(mktemp "${TMPDIR:-/tmp}/snorlaxd-filebot-run.XXXXXX")" || {
+        fail "Could not create a temporary FileBot output log; sort was not started."
+        pause
+        return 1
+    }
+
     filebot -script fn:amc \
         --output "$BASE_OUT" \
         --action "$fb_action" \
@@ -530,14 +570,34 @@ run_sort() {
             "movieFormat=${MOVIES_OUT}/{ny} {tmdb-{tmdbid}}/{ny} {tmdb-{tmdbid}}" \
             "seriesFormat=${TV_OUT}/{ny} {tvdb-{tvdbid}}/Season {s.pad(2)}/{n} - {s00e00} - {t}" \
             "animeFormat=${ANIME_OUT}/{ny} {tvdb-{tvdbid}}/Season {s.pad(2)}/{n} - {s00e00} - {t}" \
-            "musicFormat=${MUSIC_OUT}/{artist}/{album}/{pi.pad(2)} - {t}"
+            "musicFormat=${MUSIC_OUT}/{artist}/{album}/{pi.pad(2)} - {t}" \
+        2>&1 | tee "$filebot_output"
 
-    local rc=$?
+    rc="${PIPESTATUS[0]}"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] AMC run mode=${mode} exit=${rc}" >> "$SORT_LOG"
+
+    if [[ "$mode" != "force" ]]; then
+        if grep -Eiq '^\[EXCLUDE\]|excludeList|exclude list|because.*(already|history|processed)|already (in|on) (the )?(history|exclude list)' "$filebot_output"; then
+            info "FileBot kept one or more items out of the copy because they are already in the processed history."
+        fi
+    fi
+    sorted_items=""
+    if [[ "$rc" == "0" && "$mode" != "dry" ]]; then
+        sorted_items="$(grep -E '^[[:space:]]*\[(COPY|MOVE)\]' "$filebot_output" |
+            sed -E 's/^[[:space:]]*\[(COPY|MOVE)\][[:space:]]*//' |
+            head -n 5 || true)"
+    fi
+    rm -f -- "$filebot_output"
 
     if [ $rc -eq 0 ]; then
         ok "FileBot sort finished (mode: ${mode})."
-        [[ "$mode" != "dry" ]] && refresh_jellyfin_library
+        if [[ "$mode" != "dry" ]]; then
+            if [[ -n "$sorted_items" ]]; then
+                send_ntfy_notification "Snorlaxd download sorted" \
+                    "FileBot sorted these item(s):"$'\n'"${sorted_items}"
+            fi
+            refresh_jellyfin_library
+        fi
     else
         warn "FileBot exited with code ${rc}. Check ${AMC_LOG}."
     fi
@@ -825,6 +885,7 @@ menu_diagnostics_tests() {
         echo -e "   ${CY}[3]${N} Check USB Device Runtime Power States"
         echo -e "   ${CY}[4]${N} View Pipeline Logs"
         echo -e "   ${CY}[5]${N} Run Storage & Pipeline Health Check"
+        echo -e "   ${CY}[6]${N} Send Test NTFY Notification"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         show_last_action
@@ -866,6 +927,7 @@ menu_diagnostics_tests() {
                     pause
                 fi
                 ;;
+            6) run_tracked_action "[10.6] Test NTFY notification" test_ntfy_notification ;;
             0|"") return 0 ;;
             *) warn "Invalid selection." ; sleep 1 ;;
         esac
@@ -1241,7 +1303,8 @@ main_menu() {
         echo -e "   ${CY}[06]${N} Add or test qBittorrent torrent ${YE}>>${N}"
         echo -e "   ${CY}[07]${N} Optimize qBittorrent API Settings"
         echo -e "   ${CY}[08]${N} Trigger Plex & Jellyfin Library Refresh"
-        divider
+        blank
+        echo -e "  ${WH}SYSTEM & ADMINISTRATION${N}"
         echo -e "   ${CY}[09]${N} Services, Mounts & Daemons (Enable / Repair) ${YE}>>${N}"
         echo -e "   ${CY}[10]${N} Diagnostics, Simulations & Test Suite ${YE}>>${N}"
         echo -e "   ${CY}[11]${N} Configuration & Backups ${YE}>>${N}"
