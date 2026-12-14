@@ -32,8 +32,8 @@ update checks are enabled by default; Linux package upgrades are not automatic.
 
 Install other runtime tools separately as needed: FileBot for sorting, `curl`
 and `jq` for qBittorrent/media-server API actions, Python 3 with `requests` and
-`ffprobe` for subtitle audits, and `ffmpeg` plus `ffprobe` for finding re-encoded
-copies during duplicate scans. SHA-256 duplicate detection does not need FFmpeg.
+`ffprobe` for subtitle audits, and `ffmpeg` plus `ffprobe` for comparing
+duplicate-video metadata and sampled frames.
 `smartmontools` enables optional SMART disk health reporting. The installer
 reports missing optional tools; it does not install those packages or FileBot.
 
@@ -61,17 +61,15 @@ URL or magnet link and to download a test torrent. Library & Folder Maintenance
 contains the option to permanently clear the configured Finished folder; it
 requires typing the full folder path to confirm, and the folder itself is kept.
 It also scans the configured Movies or TV Shows folder for duplicate videos:
-exact SHA-256 copies can be removed in one confirmed batch, while likely
-re-encoded copies are presented for individual review. The scan uses sampled
-video frames to find possible matches with different sizes or resolutions; it
-does not automatically delete those. Exact-copy checks compare file size and
-small sampled chunks first, then use full SHA-256 only on candidates; hashes
-are checked again before deletion. Plex and Jellyfin library refreshes are
-triggered after the scan. Scan history is stored in
-`/var/lib/snorlaxd/duplicate-scan-history.json`, grouped by media folder and
-date, and records scanned paths, hashes, and deletion outcomes. A later scan
-prioritizes unchanged previously scanned files and reuses their hashes and
-frame fingerprints; new or changed files are still checked.
+files in the same folder are compared using duration and sampled video frames.
+Possible matches show dimensions, frame rate, and file size for individual
+review; the scanner does not automatically delete files based on metadata.
+Plex and Jellyfin library refreshes are triggered after the scan. Scan history
+is stored at `/var/lib/snorlaxd/duplicate-scan-history.json`, grouped by media
+folder and date, and records scanned paths, file metadata, and deletion
+outcomes. A later scan prioritizes unchanged previously scanned files and reuses
+cached media metadata and frame fingerprints; new or changed files are checked
+again.
 FileBot's processed-history exclude list prevents recopying items, and the sort
 output reports when items are kept out of the copy for that reason.
 NTFY alerts are sent when a live sort successfully moves or copies items; dry
