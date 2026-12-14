@@ -32,8 +32,7 @@ update checks are enabled by default; Linux package upgrades are not automatic.
 
 Install other runtime tools separately as needed: FileBot for sorting, `curl`
 and `jq` for qBittorrent/media-server API actions, Python 3 with `requests` and
-`ffprobe` for subtitle audits, and `ffmpeg` plus `ffprobe` for comparing
-duplicate-video metadata and sampled frames.
+`ffprobe` for subtitle audits and media-file metadata checks.
 `smartmontools` enables optional SMART disk health reporting. The installer
 reports missing optional tools; it does not install those packages or FileBot.
 
@@ -60,19 +59,12 @@ The qBittorrent Downloads submenu contains options to add an HTTP(S) torrent
 URL or magnet link and to download a test torrent. Library & Folder Maintenance
 contains the option to permanently clear the configured Finished folder; it
 requires typing the full folder path to confirm, and the folder itself is kept.
-It also scans the configured Movies or TV Shows folder for duplicate videos:
-files in the same folder are compared using duration and sampled video frames.
-New or changed files are checked with ffprobe first; unreadable files or
-invalid metadata are reported and excluded from matching. This checks file
-access and container metadata, not every encoded packet. Possible matches show
-dimensions, frame rate, and file size for individual review; the scanner does
-not automatically delete files based on metadata.
-Plex and Jellyfin library refreshes are triggered after the scan. Scan history
-is stored at `/var/lib/snorlaxd/duplicate-scan-history.json`, grouped by media
-folder and date, and records scanned paths, file metadata, and deletion
-outcomes. A later scan prioritizes unchanged previously scanned files and reuses
-cached media metadata and frame fingerprints; new or changed files are checked
-again.
+It also offers FFprobe checks for the configured Movies or TV Shows folder.
+For each video, it reports the container duration or an error if FFprobe
+cannot read the file or return a valid duration. This metadata-only check can
+catch unreadable files and many invalid
+or unfinalized containers, but it does not decode all media packets or prove
+that a file has its expected full runtime. It does not compare or delete files.
 FileBot's processed-history exclude list prevents recopying items, and the sort
 output reports when items are kept out of the copy for that reason.
 NTFY alerts are sent when a live sort successfully moves or copies items; dry

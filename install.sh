@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    COLOR_RESET=$'\033[0m'
+    COLOR_BOLD=$'\033[1m'
+    COLOR_CYAN=$'\033[0;36m'
+    COLOR_GREEN=$'\033[0;32m'
+    COLOR_YELLOW=$'\033[0;33m'
+else
+    COLOR_RESET=""
+    COLOR_BOLD=""
+    COLOR_CYAN=""
+    COLOR_GREEN=""
+    COLOR_YELLOW=""
+fi
+
 readonly REPOSITORY="alittler/Snorlaxd"
 readonly RELEASE_API_URL="https://api.github.com/repos/${REPOSITORY}/releases/latest"
 readonly MAIN_ARCHIVE_URL="https://codeload.github.com/${REPOSITORY}/tar.gz/refs/heads/main"
@@ -139,7 +153,8 @@ if [[ -z "$SOURCE_DIR" ]]; then
             exit 1
             ;;
     esac
-    echo "Downloading Snorlaxd ${SOURCE_VERSION} from GitHub..."
+    printf '%sDownloading Snorlaxd %s from GitHub...%s\n' \
+        "$COLOR_CYAN" "$SOURCE_VERSION" "$COLOR_RESET"
     curl -fsSL --retry 2 --connect-timeout 10 "$source_archive_url" -o "$TEMP_DIR/source.tar.gz"
     tar -xzf "$TEMP_DIR/source.tar.gz" --strip-components=1 -C "$TEMP_DIR/source"
     SOURCE_DIR="$TEMP_DIR/source"
@@ -231,7 +246,7 @@ if ((INSTALL_SERVICE)); then
     fi
 fi
 missing_runtime=()
-for runtime_command in curl filebot jq python3 ffprobe ffmpeg smartctl; do
+for runtime_command in curl filebot jq python3 ffprobe smartctl; do
     command -v "$runtime_command" >/dev/null 2>&1 || missing_runtime+=("$runtime_command")
 done
 if ((${#missing_runtime[@]})); then
@@ -263,8 +278,10 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
 
-echo "Installing shared application files to $INSTALL_DIR"
-echo "Keeping host-specific files in $STATE_DIR"
+printf '%sInstalling shared application files to %s%s\n' \
+    "$COLOR_CYAN" "$INSTALL_DIR" "$COLOR_RESET"
+printf '%sKeeping host-specific files in %s%s\n' \
+    "$COLOR_CYAN" "$STATE_DIR" "$COLOR_RESET"
 run_privileged install -d -m 0755 "$INSTALL_DIR/bin" "$INSTALL_DIR/modules" "$BIN_DIR"
 run_privileged install -m 0755 "$SOURCE_DIR/bin/snorlaxd" "$INSTALL_DIR/bin/snorlaxd"
 run_privileged install -m 0755 "$SOURCE_DIR/bin/snorlaxd-update" "$INSTALL_DIR/bin/snorlaxd-update"
@@ -285,9 +302,11 @@ run_privileged chown -R "$SERVICE_USER:$SERVICE_GROUP" "$STATE_DIR"
 if ! run_privileged test -f "$STATE_DIR/config.env"; then
     run_privileged install -m 0600 -o "$SERVICE_USER" -g "$SERVICE_GROUP" \
         "$SOURCE_DIR/config.env.example" "$STATE_DIR/config.env"
-    echo "Created $STATE_DIR/config.env from the template."
+    printf '%sCreated %s/config.env from the template.%s\n' \
+        "$COLOR_GREEN" "$STATE_DIR" "$COLOR_RESET"
 else
-    echo "Preserved existing $STATE_DIR/config.env"
+    printf '%sPreserved existing %s/config.env%s\n' \
+        "$COLOR_CYAN" "$STATE_DIR" "$COLOR_RESET"
 fi
 run_privileged chmod 0600 "$STATE_DIR/config.env"
 if ! run_privileged grep -q '^SNORLAXD_AUTO_UPDATE=' "$STATE_DIR/config.env"; then
@@ -361,14 +380,17 @@ if ((INSTALL_SERVICE)); then
 fi
 
 echo
-echo "Installation complete."
-echo "Installed Snorlaxd version: ${SOURCE_VERSION}"
-echo "Review the server-specific settings in $STATE_DIR/config.env before starting Snorlaxd."
+printf '%s%sInstallation complete.%s\n' "$COLOR_BOLD" "$COLOR_GREEN" "$COLOR_RESET"
+printf '%sInstalled Snorlaxd version: %s%s%s\n' \
+    "$COLOR_BOLD" "$COLOR_GREEN" "$SOURCE_VERSION" "$COLOR_RESET"
+printf '%s%sReview the server-specific settings in %s/config.env before starting Snorlaxd.%s\n' \
+    "$COLOR_BOLD" "$COLOR_YELLOW" "$STATE_DIR" "$COLOR_RESET"
 if ((INSTALL_SERVICE)); then
     echo "Daily Snorlaxd updates follow SNORLAXD_AUTO_UPDATE in $STATE_DIR/config.env."
     echo "Read-only storage and pipeline checks run every 15 minutes via snorlaxd-health-check.timer."
     echo "Daily root-only GFS backups run via snorlaxd-backup.timer."
-    echo "Start or restart the service with: sudo systemctl restart snorlaxd.service"
+    printf '%sStart or restart the service with: sudo systemctl restart snorlaxd.service%s\n' \
+        "$COLOR_BOLD" "$COLOR_YELLOW" "$COLOR_RESET"
 else
     echo "Run with: $BIN_DIR/snorlaxd"
 fi

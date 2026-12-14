@@ -27,7 +27,7 @@ QBT_MODULE="${APP_DIR}/modules/qbt-module.sh"
 BACKUP_MODULE="${APP_DIR}/modules/backup-module.sh"
 BACKUP_ENGINE="${APP_DIR}/modules/backup-engine.sh"
 SUB_SCANNER="${APP_DIR}/modules/sub_scanner.py"
-DUPLICATE_SCANNER="${APP_DIR}/modules/duplicate_scanner.py"
+MEDIA_VALIDATOR="${APP_DIR}/modules/media_validation.py"
 UNDO_SCRIPT="${APP_DIR}/modules/undo_renames.sh"
 LINUX_UPDATES_MODULE="${APP_DIR}/modules/linux-updates.sh"
 HEALTH_CHECKS_MODULE="${APP_DIR}/modules/health-checks.sh"
@@ -720,17 +720,14 @@ refresh_media_servers() {
     return "$refresh_status"
 }
 
-run_duplicate_scan() {
+run_media_validation() {
     local media_dir="$1"
-    if [[ ! -f "$DUPLICATE_SCANNER" ]]; then
-        fail "Missing duplicate scanner at ${DUPLICATE_SCANNER}."
+    if [[ ! -f "$MEDIA_VALIDATOR" ]]; then
+        fail "Missing media validator at ${MEDIA_VALIDATOR}."
         return 1
     fi
 
-    local scan_status=0 refresh_status=0
-    SNORLAXD_STATE_DIR="$SYS_DIR" python3 "$DUPLICATE_SCANNER" "$media_dir" || scan_status=$?
-    refresh_media_servers || refresh_status=$?
-    ((scan_status == 0 && refresh_status == 0))
+    python3 "$MEDIA_VALIDATOR" "$media_dir"
 }
 
 # ==============================================================================
@@ -880,8 +877,8 @@ menu_library_tools() {
         echo -e "   ${CY}[1]${N} Audit & Fetch Missing Subtitles"
         echo -e "   ${CY}[2]${N} Undo Previous FileBot Rename"
         echo -e "   ${CY}[3]${N} Clear Finished folder contents (permanent)"
-        echo -e "   ${CY}[4]${N} Scan Movies for Duplicate Files"
-        echo -e "   ${CY}[5]${N} Scan TV Shows for Duplicate Files"
+        echo -e "   ${CY}[4]${N} Check Movies readability & duration"
+        echo -e "   ${CY}[5]${N} Check TV Shows readability & duration"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         show_last_action
@@ -894,8 +891,8 @@ menu_library_tools() {
             1) run_tracked_action "[04.1] Subtitle audit" run_subtitle_audit ;;
             2) run_tracked_action "[04.2] Undo rename" run_undo_renames ;;
             3) run_tracked_action "[04.3] Clear Finished folder" clear_finished_folder ;;
-            4) run_tracked_action "[04.4] Scan Movies for duplicates" run_duplicate_scan "$MOVIES_OUT" ;;
-            5) run_tracked_action "[04.5] Scan TV Shows for duplicates" run_duplicate_scan "$TV_OUT" ;;
+            4) run_tracked_action "[04.4] Check Movies readability" run_media_validation "$MOVIES_OUT" ;;
+            5) run_tracked_action "[04.5] Check TV Shows readability" run_media_validation "$TV_OUT" ;;
             0|"") return 0 ;;
             *) warn "Invalid selection." ; sleep 1 ;;
         esac

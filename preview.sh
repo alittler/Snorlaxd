@@ -36,7 +36,7 @@ preview_files=(
     modules/linux-updates.sh
     modules/qbt-module.sh
     modules/health-checks.sh
-    modules/duplicate_scanner.py
+    modules/media_validation.py
 )
 if ! PREVIEW_SOURCE_FINGERPRINT="$(
     for preview_file in "${preview_files[@]}"; do

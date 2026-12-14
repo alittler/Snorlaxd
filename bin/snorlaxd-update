@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    COLOR_RESET=$'\033[0m'
+    COLOR_BOLD=$'\033[1m'
+    COLOR_GREEN=$'\033[0;32m'
+else
+    COLOR_RESET=""
+    COLOR_BOLD=""
+    COLOR_GREEN=""
+fi
+
 readonly REPOSITORY="alittler/Snorlaxd"
 readonly RELEASE_API_URL="https://api.github.com/repos/${REPOSITORY}/releases/latest"
 readonly MAIN_VERSION_API_URL="https://api.github.com/repos/${REPOSITORY}/commits/main"
@@ -227,7 +237,8 @@ update_snorlaxd() {
     TEMP_DIR=""
 
     UPDATED=1
-    echo "Snorlaxd installed at version $(<"$version_file")."
+    printf '%s%sSnorlaxd installed at version %s.%s\n' \
+        "$COLOR_BOLD" "$COLOR_GREEN" "$(<"$version_file")" "$COLOR_RESET"
 }
 
 update_linux_packages() {
