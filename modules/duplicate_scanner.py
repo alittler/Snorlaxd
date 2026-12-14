@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 import argparse
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -12,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 
 VIDEO_EXTENSIONS = {
@@ -37,10 +39,14 @@ class VideoFile:
     digest: str
     size: int
     mtime_ns: int
+    sample_digest: str = ""
     duration: float = 0.0
     width: int = 0
     height: int = 0
     fingerprints: tuple = ()
+    device: int = 0
+    inode: int = 0
+    ctime_ns: int = 0
 
 
 def list_video_files(root):
@@ -72,27 +78,316 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def make_video_file(path):
+def default_history_path():
+    explicit_path = os.environ.get("SNORLAXD_DUPLICATE_HISTORY_FILE")
+    if explicit_path:
+        return Path(explicit_path)
+    state_dir = os.environ.get("SNORLAXD_STATE_DIR")
+    if state_dir:
+        return Path(state_dir) / "duplicate-scan-history.json"
+    state_root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+    return state_root / "snorlaxd" / "duplicate-scan-history.json"
+
+
+def load_scan_history(history_path, root):
+    if history_path.is_symlink():
+        raise ScanError(f"Refusing to use a symlink for scan history: {history_path}")
+    if not history_path.exists():
+        return {"schema_version": 1, "roots": {}}, {}
+    try:
+        history = json.loads(history_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ScanError(f"Could not read duplicate scan history {history_path}: {error}") from error
+    if not isinstance(history, dict) or history.get("schema_version") != 1:
+        raise ScanError(f"Unsupported or invalid duplicate scan history: {history_path}")
+
+    roots = history.get("roots")
+    if not isinstance(roots, dict):
+        raise ScanError(f"Invalid roots section in duplicate scan history: {history_path}")
+    root_history = roots.get(str(root), {})
+    if not isinstance(root_history, dict):
+        raise ScanError(f"Invalid history for media folder {root}: {history_path}")
+    cache = root_history.get("cache", {})
+    if not isinstance(cache, dict):
+        raise ScanError(f"Invalid file cache for media folder {root}: {history_path}")
+    scans_by_date = root_history.get("scans_by_date", {})
+    if not isinstance(scans_by_date, dict):
+        raise ScanError(f"Invalid date groups for media folder {root}: {history_path}")
+    for date_key, day_record in scans_by_date.items():
+        if (
+            not isinstance(date_key, str)
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_key)
+            or not isinstance(day_record, dict)
+            or not isinstance(day_record.get("files"), list)
+            or any(
+                not isinstance(record, dict)
+                or not isinstance(record.get("path"), str)
+                for record in day_record["files"]
+            )
+        ):
+            raise ScanError(f"Invalid dated scan record in {history_path}")
+    for relative_path, record in cache.items():
+        if not isinstance(relative_path, str) or not isinstance(record, dict):
+            raise ScanError(f"Invalid cached file record in {history_path}")
+        digest = record.get("sha256", "")
+        sample_digest = record.get("sample_sha256", "")
+        if (
+            not isinstance(digest, str)
+            or (digest and not re.fullmatch(r"[0-9A-Fa-f]{64}", digest))
+            or not isinstance(sample_digest, str)
+            or (sample_digest and not re.fullmatch(r"[0-9A-Fa-f]{64}", sample_digest))
+        ):
+            raise ScanError(f"Invalid cached file record in {history_path}")
+    return history, cache
+
+
+def save_scan_history(history_path, history, root, files, outcomes, scanned_at):
+    root_key = str(root)
+    root_history = history["roots"].setdefault(root_key, {})
+    current_cache = {}
+    daily_files = []
+    for media_file in sorted(files, key=lambda item: item.path.relative_to(root).as_posix()):
+        relative_path = media_file.path.relative_to(root).as_posix()
+        outcome = outcomes.get(relative_path, "scanned")
+        daily_files.append({
+            "path": relative_path,
+            "size": media_file.size,
+            "sha256": media_file.digest or None,
+            "result": outcome,
+        })
+        if outcome.startswith("deleted_"):
+            continue
+        current_cache[relative_path] = {
+            "sha256": media_file.digest,
+            "sample_sha256": media_file.sample_digest,
+            "size": media_file.size,
+            "mtime_ns": media_file.mtime_ns,
+            "ctime_ns": media_file.ctime_ns,
+            "device": media_file.device,
+            "inode": media_file.inode,
+            "duration": media_file.duration,
+            "width": media_file.width,
+            "height": media_file.height,
+            "fingerprints": list(media_file.fingerprints),
+        }
+
+    date_key = scanned_at.date().isoformat()
+    root_history["cache"] = current_cache
+    scans_by_date = root_history.setdefault("scans_by_date", {})
+    day_record = scans_by_date.get(date_key, {})
+    previous_files = day_record.get("files", []) if isinstance(day_record, dict) else []
+    daily_files_by_path = {
+        record["path"]: record
+        for record in previous_files
+        if isinstance(record, dict) and isinstance(record.get("path"), str)
+    }
+    daily_files_by_path.update({record["path"]: record for record in daily_files})
+    scans_by_date[date_key] = {
+        "scanned_at": scanned_at.isoformat(timespec="seconds"),
+        "files": sorted(daily_files_by_path.values(), key=lambda record: record["path"]),
+    }
+
+    temporary_path = None
+    try:
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        if history_path.is_symlink():
+            raise ScanError(f"Refusing to overwrite a symlink for scan history: {history_path}")
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=history_path.parent,
+            prefix=f".{history_path.name}.",
+            delete=False,
+        ) as history_file:
+            temporary_path = Path(history_file.name)
+            os.fchmod(history_file.fileno(), 0o600)
+            json.dump(history, history_file, indent=2, sort_keys=True)
+            history_file.write("\n")
+            history_file.flush()
+            os.fsync(history_file.fileno())
+        os.replace(temporary_path, history_path)
+    except (OSError, TypeError, ValueError) as error:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise ScanError(f"Could not save duplicate scan history {history_path}: {error}") from error
+
+
+def make_video_file(path, root, cache):
     stat_result = path.lstat()
     if not stat.S_ISREG(stat_result.st_mode):
         raise ScanError(f"Not a regular file: {path}")
+    relative_path = path.relative_to(root).as_posix()
+    cached = cache.get(relative_path)
+    if (
+        isinstance(cached, dict)
+        and cached.get("size") == stat_result.st_size
+        and cached.get("mtime_ns") == stat_result.st_mtime_ns
+        and cached.get("ctime_ns") == stat_result.st_ctime_ns
+        and cached.get("device") == stat_result.st_dev
+        and cached.get("inode") == stat_result.st_ino
+    ):
+        try:
+            digest = cached.get("sha256", "")
+            sample_digest = cached.get("sample_sha256", "")
+            if digest and not re.fullmatch(r"[0-9A-Fa-f]{64}", digest):
+                raise ValueError("invalid SHA-256 digest")
+            if sample_digest and not re.fullmatch(r"[0-9A-Fa-f]{64}", sample_digest):
+                raise ValueError("invalid sample digest")
+            fingerprints = tuple(int(value) for value in cached.get("fingerprints", []))
+            if any(value < 0 or value >= 2**64 for value in fingerprints):
+                raise ValueError("invalid frame fingerprint")
+            return VideoFile(
+                path=path,
+                digest=digest,
+                size=stat_result.st_size,
+                mtime_ns=stat_result.st_mtime_ns,
+                sample_digest=sample_digest,
+                duration=float(cached.get("duration", 0)),
+                width=int(cached.get("width", 0)),
+                height=int(cached.get("height", 0)),
+                fingerprints=fingerprints,
+                device=stat_result.st_dev,
+                inode=stat_result.st_ino,
+                ctime_ns=stat_result.st_ctime_ns,
+            ), True
+        except (TypeError, ValueError):
+            pass
     return VideoFile(
         path=path,
-        digest=sha256_file(path),
+        digest="",
         size=stat_result.st_size,
         mtime_ns=stat_result.st_mtime_ns,
-    )
+        device=stat_result.st_dev,
+        inode=stat_result.st_ino,
+        ctime_ns=stat_result.st_ctime_ns,
+    ), False
 
 
 def group_exact_duplicates(files):
     groups = defaultdict(list)
     for media_file in files:
+        if not media_file.digest:
+            continue
         groups[(media_file.path.parent, media_file.digest)].append(media_file)
     return [
         sorted(group, key=preferred_path_order)
         for group in groups.values()
         if len(group) > 1
     ]
+
+
+def file_signature_matches(media_file):
+    try:
+        current = media_file.path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(current.st_mode)
+        and current.st_size == media_file.size
+        and current.st_mtime_ns == media_file.mtime_ns
+        and current.st_ctime_ns == media_file.ctime_ns
+        and current.st_dev == media_file.device
+        and current.st_ino == media_file.inode
+    )
+
+
+def partial_fingerprint(media_file):
+    if not file_signature_matches(media_file):
+        raise ScanError(f"File changed during scan: {media_file.path}")
+    sample_size = 64 * 1024
+    positions = sorted({
+        0,
+        media_file.size // 4,
+        media_file.size // 2,
+        (media_file.size * 3) // 4,
+        max(0, media_file.size - sample_size),
+    })
+    digest = hashlib.sha256()
+    digest.update(str(media_file.size).encode("ascii"))
+    try:
+        with media_file.path.open("rb") as source:
+            for position in positions:
+                source.seek(position)
+                sample = source.read(sample_size)
+                digest.update(position.to_bytes(8, "big"))
+                digest.update(sample)
+    except OSError as error:
+        raise ScanError(f"Could not sample {media_file.path}: {error}") from error
+    if not file_signature_matches(media_file):
+        raise ScanError(f"File changed during scan: {media_file.path}")
+    return digest.hexdigest()
+
+
+def full_fingerprint(media_file):
+    if media_file.digest:
+        return media_file
+    if not file_signature_matches(media_file):
+        raise ScanError(f"File changed during scan: {media_file.path}")
+    try:
+        digest = sha256_file(media_file.path)
+    except OSError as error:
+        raise ScanError(f"Could not hash {media_file.path}: {error}") from error
+    if not file_signature_matches(media_file):
+        raise ScanError(f"File changed during scan: {media_file.path}")
+    return replace(media_file, digest=digest)
+
+
+def find_exact_duplicate_groups(files, root):
+    by_directory_and_size = defaultdict(list)
+    for media_file in files:
+        by_directory_and_size[(media_file.path.parent, media_file.size)].append(media_file)
+
+    updated_files = {media_file.path: media_file for media_file in files}
+    candidate_groups = []
+    sample_count = sum(
+        len(group)
+        for group in by_directory_and_size.values()
+        if len(group) > 1
+    )
+    if sample_count:
+        print(
+            f"[ INFO ] Comparing {sample_count} same-size file(s) with small samples "
+            "before full hashing..."
+        )
+    for same_size_files in by_directory_and_size.values():
+        if len(same_size_files) < 2:
+            continue
+        by_sample = defaultdict(list)
+        for media_file in same_size_files:
+            sample = media_file.sample_digest or partial_fingerprint(media_file)
+            media_file = replace(media_file, sample_digest=sample)
+            updated_files[media_file.path] = media_file
+            by_sample[sample].append(media_file)
+        candidate_groups.extend(
+            group for group in by_sample.values() if len(group) > 1
+        )
+
+    candidate_count = sum(len(group) for group in candidate_groups)
+    if candidate_count:
+        print(
+            f"[ INFO ] Full SHA-256 verification for {candidate_count} "
+            "same-size/sample candidate file(s)..."
+        )
+    else:
+        print("[ INFO ] No exact-duplicate candidates; skipped full-file hashing.")
+
+    exact_groups = []
+    checked = 0
+    for candidate_group in candidate_groups:
+        verified_group = []
+        for media_file in candidate_group:
+            checked += 1
+            if not media_file.digest:
+                print(
+                    f"[ INFO ] SHA-256 candidate {checked}/{candidate_count}: "
+                    f"{display_path(media_file.path, root)}"
+                )
+                media_file = full_fingerprint(media_file)
+                updated_files[media_file.path] = media_file
+            verified_group.append(media_file)
+        exact_groups.extend(group_exact_duplicates(verified_group))
+
+    return exact_groups, [updated_files[media_file.path] for media_file in files]
 
 
 def preferred_path_order(media_file):
@@ -245,6 +540,13 @@ def prepare_near_duplicate_candidates(files):
             continue
         metadata = {}
         for media_file in directory_files:
+            if (
+                media_file.duration > 0
+                and media_file.width > 0
+                and media_file.height > 0
+            ):
+                metadata[media_file.path] = media_file
+                continue
             try:
                 duration, width, height = probe_media(media_file.path)
                 metadata[media_file.path] = VideoFile(
@@ -255,6 +557,9 @@ def prepare_near_duplicate_candidates(files):
                     duration=duration,
                     width=width,
                     height=height,
+                    device=media_file.device,
+                    inode=media_file.inode,
+                    ctime_ns=media_file.ctime_ns,
                 )
             except ScanError as error:
                 print(f"[ WARN ] {media_file.path}: {error}", file=sys.stderr)
@@ -271,6 +576,9 @@ def prepare_near_duplicate_candidates(files):
                 for candidate in (first_info, second_info):
                     if candidate.path in fingerprint_cache:
                         continue
+                    if candidate.fingerprints:
+                        fingerprint_cache[candidate.path] = candidate.fingerprints
+                        continue
                     try:
                         fingerprint_cache[candidate.path] = frame_fingerprints(
                             candidate.path, candidate.duration
@@ -282,7 +590,7 @@ def prepare_near_duplicate_candidates(files):
         for media_file in directory_files:
             info = metadata.get(media_file.path)
             fingerprints = fingerprint_cache.get(media_file.path)
-            if info is not None and fingerprints is not None:
+            if info is not None:
                 prepared.append(VideoFile(
                     path=info.path,
                     digest=info.digest,
@@ -291,7 +599,10 @@ def prepare_near_duplicate_candidates(files):
                     duration=info.duration,
                     width=info.width,
                     height=info.height,
-                    fingerprints=fingerprints,
+                    fingerprints=fingerprints or (),
+                    device=info.device,
+                    inode=info.inode,
+                    ctime_ns=info.ctime_ns,
                 ))
     return prepared
 
@@ -322,10 +633,13 @@ def unchanged_since_scan(media_file, verify_digest=True):
         not stat.S_ISREG(stat_result.st_mode)
         or stat_result.st_size != media_file.size
         or stat_result.st_mtime_ns != media_file.mtime_ns
+        or stat_result.st_ctime_ns != media_file.ctime_ns
+        or stat_result.st_dev != media_file.device
+        or stat_result.st_ino != media_file.inode
     ):
         print(f"[ WARN ] Preserving changed file: {media_file.path}", file=sys.stderr)
         return False
-    if verify_digest:
+    if verify_digest and media_file.digest:
         try:
             if sha256_file(media_file.path) != media_file.digest:
                 print(f"[ WARN ] Preserving changed file: {media_file.path}", file=sys.stderr)
@@ -333,23 +647,15 @@ def unchanged_since_scan(media_file, verify_digest=True):
         except OSError as error:
             print(f"[ WARN ] Preserving {media_file.path}: {error}", file=sys.stderr)
             return False
-        try:
-            current_stat = media_file.path.lstat()
-        except OSError as error:
-            print(f"[ WARN ] Preserving {media_file.path}: {error}", file=sys.stderr)
-            return False
-        if (
-            not stat.S_ISREG(current_stat.st_mode)
-            or current_stat.st_size != stat_result.st_size
-            or current_stat.st_mtime_ns != stat_result.st_mtime_ns
-        ):
+        if not file_signature_matches(media_file):
             print(f"[ WARN ] Preserving changed file: {media_file.path}", file=sys.stderr)
             return False
     return True
 
 
-def delete_file(media_file, root, verify_digest=True):
-    if not unchanged_since_scan(media_file, verify_digest=verify_digest):
+def delete_file(media_file, root, outcomes, result):
+    relative_path = media_file.path.relative_to(root).as_posix()
+    if not unchanged_since_scan(media_file):
         return False
     try:
         media_file.path.unlink()
@@ -357,10 +663,11 @@ def delete_file(media_file, root, verify_digest=True):
         print(f"[ ERROR ] Could not delete {media_file.path}: {error}", file=sys.stderr)
         return False
     print(f"[ DELETED ] {display_path(media_file.path, root)}")
+    outcomes[relative_path] = result
     return True
 
 
-def confirm_exact_deletions(groups, root):
+def confirm_exact_deletions(groups, root, outcomes):
     if not groups:
         return 0
     print(f"\nFound {sum(len(group) - 1 for group in groups)} exact SHA-256 duplicate file(s):")
@@ -380,12 +687,12 @@ def confirm_exact_deletions(groups, root):
 
     failures = 0
     for duplicate in removals:
-        if not delete_file(duplicate, root):
+        if not delete_file(duplicate, root, outcomes, "deleted_exact"):
             failures += 1
     return failures
 
 
-def review_near_duplicate_groups(groups, root):
+def review_near_duplicate_groups(groups, root, outcomes):
     failures = 0
     for group_number, group in enumerate(groups, 1):
         print(f"\nLikely same video (similar sampled frames; group {group_number}):")
@@ -416,13 +723,13 @@ def review_near_duplicate_groups(groups, root):
                 print("Choose valid file numbers and keep at least one copy.")
                 continue
             for index in sorted(selected):
-                if not delete_file(group[index - 1], root):
+                if not delete_file(group[index - 1], root, outcomes, "deleted_similar"):
                     failures += 1
             break
     return failures
 
 
-def scan(root):
+def scan(root, history_path=None):
     try:
         root = root.resolve(strict=True)
     except OSError as error:
@@ -430,28 +737,54 @@ def scan(root):
     if not root.is_dir():
         raise ScanError(f"Media path is not a directory: {root}")
 
+    history_path = Path(history_path) if history_path else default_history_path()
+    history, cache = load_scan_history(history_path, root)
+    scanned_at = datetime.now().astimezone()
     print(f"[ INFO ] Scanning {root} for exact and likely duplicate video files...")
+    print(f"[ INFO ] Scan history: {history_path}")
     try:
         paths = list_video_files(root)
-        files = [make_video_file(path) for path in paths]
+        paths.sort(key=lambda path: (
+            path.relative_to(root).as_posix() not in cache,
+            path.relative_to(root).as_posix(),
+        ))
+        files = []
+        cached_count = 0
+        for path in paths:
+            media_file, cache_hit = make_video_file(path, root, cache)
+            files.append(media_file)
+            cached_count += int(cache_hit)
     except (OSError, ScanError) as error:
         raise ScanError(f"Could not scan media files: {error}") from error
 
+    outcomes = {
+        media_file.path.relative_to(root).as_posix(): "scanned"
+        for media_file in files
+    }
+    if cached_count:
+        print(
+            f"[ INFO ] Reused cached scan metadata and prioritized "
+            f"{cached_count} unchanged previously scanned file(s)."
+        )
     if not files:
         print("[ INFO ] No video files found.")
+        save_scan_history(history_path, history, root, files, outcomes, scanned_at)
         return 0
 
-    exact_groups = group_exact_duplicates(files)
+    exact_groups, files = find_exact_duplicate_groups(files, root)
     exact_members = {item.path for group in exact_groups for item in group}
     representatives = [
         group[0] for group in exact_groups
     ] + [
         item for item in files if item.path not in exact_members
     ]
-    deletion_failures = confirm_exact_deletions(exact_groups, root)
+    save_scan_history(history_path, history, root, files, outcomes, scanned_at)
+    deletion_failures = confirm_exact_deletions(exact_groups, root, outcomes)
+    save_scan_history(history_path, history, root, files, outcomes, scanned_at)
 
     missing_tools = [name for name in ("ffprobe", "ffmpeg") if shutil.which(name) is None]
     if missing_tools:
+        save_scan_history(history_path, history, root, files, outcomes, scanned_at)
         print(
             f"[ ERROR ] Missing {', '.join(missing_tools)}; exact SHA-256 scanning is complete, "
             "but re-encoded copy matching was skipped. Install FFmpeg to enable it.",
@@ -461,11 +794,15 @@ def scan(root):
 
     near_candidates = prepare_near_duplicate_candidates(representatives)
     near_groups = find_near_duplicate_groups(near_candidates)
+    enriched_files = {media_file.path: media_file for media_file in near_candidates}
+    files = [enriched_files.get(media_file.path, media_file) for media_file in files]
+    save_scan_history(history_path, history, root, files, outcomes, scanned_at)
     if near_groups:
-        deletion_failures += review_near_duplicate_groups(near_groups, root)
+        deletion_failures += review_near_duplicate_groups(near_groups, root, outcomes)
     else:
         print("[ INFO ] No likely re-encoded duplicates found.")
 
+    save_scan_history(history_path, history, root, files, outcomes, scanned_at)
     print(
         f"[ INFO ] Scan complete: {len(paths)} video file(s), "
         f"{len(exact_groups)} exact duplicate group(s), "
@@ -477,9 +814,10 @@ def scan(root):
 def main():
     parser = argparse.ArgumentParser(description="Find and review duplicate media files.")
     parser.add_argument("folder", type=Path, help="Movies or TV Shows folder to scan")
+    parser.add_argument("--history-file", type=Path, help="Override the persistent scan-history file")
     args = parser.parse_args()
     try:
-        return scan(args.folder)
+        return scan(args.folder, args.history_file)
     except ScanError as error:
         print(f"[ ERROR ] {error}", file=sys.stderr)
         return 1

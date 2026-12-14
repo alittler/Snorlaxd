@@ -728,7 +728,7 @@ run_duplicate_scan() {
     fi
 
     local scan_status=0 refresh_status=0
-    python3 "$DUPLICATE_SCANNER" "$media_dir" || scan_status=$?
+    SNORLAXD_STATE_DIR="$SYS_DIR" python3 "$DUPLICATE_SCANNER" "$media_dir" || scan_status=$?
     refresh_media_servers || refresh_status=$?
     ((scan_status == 0 && refresh_status == 0))
 }

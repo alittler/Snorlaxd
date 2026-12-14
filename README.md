@@ -64,8 +64,14 @@ It also scans the configured Movies or TV Shows folder for duplicate videos:
 exact SHA-256 copies can be removed in one confirmed batch, while likely
 re-encoded copies are presented for individual review. The scan uses sampled
 video frames to find possible matches with different sizes or resolutions; it
-does not automatically delete those. Plex and Jellyfin library refreshes are
-triggered after the scan.
+does not automatically delete those. Exact-copy checks compare file size and
+small sampled chunks first, then use full SHA-256 only on candidates; hashes
+are checked again before deletion. Plex and Jellyfin library refreshes are
+triggered after the scan. Scan history is stored in
+`/var/lib/snorlaxd/duplicate-scan-history.json`, grouped by media folder and
+date, and records scanned paths, hashes, and deletion outcomes. A later scan
+prioritizes unchanged previously scanned files and reuses their hashes and
+frame fingerprints; new or changed files are still checked.
 FileBot's processed-history exclude list prevents recopying items, and the sort
 output reports when items are kept out of the copy for that reason.
 NTFY alerts are sent when a live sort successfully moves or copies items; dry

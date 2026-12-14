@@ -13,6 +13,7 @@ from duplicate_scanner import (
     VideoFile,
     find_near_duplicate_groups,
     group_exact_duplicates,
+    partial_fingerprint,
     scan,
 )
 
@@ -118,12 +119,63 @@ class DuplicateScannerTests(unittest.TestCase):
             patch("builtins.input", side_effect=["y", "2"]),
             redirect_stdout(io.StringIO()),
         ):
-            result = scan(self.root / "Movie")
+            result = scan(self.root / "Movie", self.root / "history.json")
 
         self.assertEqual(0, result)
         self.assertTrue(movie.exists())
         self.assertFalse(exact_copy.exists())
         self.assertFalse(different_quality.exists())
+
+        history = json.loads((self.root / "history.json").read_text(encoding="utf-8"))
+        root_history = history["roots"][str(movie.parent.resolve())]
+        scan_records = root_history["scans_by_date"]
+        self.assertEqual(1, len(scan_records))
+        recorded_files = {
+            entry["path"]: entry["result"]
+            for entry in next(iter(scan_records.values()))["files"]
+        }
+        self.assertEqual("deleted_exact", recorded_files["episode-1.mkv"])
+        self.assertEqual("deleted_similar", recorded_files["episode-low.mkv"])
+
+        with (
+            patch("duplicate_scanner.shutil.which", return_value="/usr/bin/fake"),
+            patch("duplicate_scanner.sha256_file", side_effect=AssertionError("cache miss")),
+            patch("duplicate_scanner.probe_media", side_effect=AssertionError("metadata cache miss")),
+            patch("duplicate_scanner.frame_fingerprints", side_effect=AssertionError("frame cache miss")),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            result = scan(self.root / "Movie", self.root / "history.json")
+
+        self.assertEqual(0, result)
+        self.assertIn("prioritized 1 unchanged previously scanned file(s)", output.getvalue())
+
+        history = json.loads((self.root / "history.json").read_text(encoding="utf-8"))
+        scan_records = history["roots"][str(movie.parent.resolve())]["scans_by_date"]
+        recorded_paths = {
+            entry["path"]
+            for entry in next(iter(scan_records.values()))["files"]
+        }
+        self.assertEqual({"episode.mkv", "episode-1.mkv", "episode-low.mkv"}, recorded_paths)
+
+        previous_size = movie.stat().st_size
+        movie.write_bytes(b"changed content".ljust(previous_size, b"!")[:previous_size])
+        another_same_size = movie.parent / "episode-new.mkv"
+        another_same_size.write_bytes(b"z" * previous_size)
+        with (
+            patch("duplicate_scanner.shutil.which", return_value="/usr/bin/fake"),
+            patch("duplicate_scanner.sha256_file", side_effect=AssertionError("unexpected full hash")),
+            patch("duplicate_scanner.partial_fingerprint", wraps=partial_fingerprint) as sample_file,
+            patch("duplicate_scanner.probe_media", return_value=(120.0, 1920, 1080)),
+            patch(
+                "duplicate_scanner.frame_fingerprints",
+                side_effect=[(0,) * 8, (2**64 - 1,) * 8],
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            result = scan(self.root / "Movie", self.root / "history.json")
+
+        self.assertEqual(0, result)
+        self.assertEqual(2, sample_file.call_count)
 
     def test_exact_hash_cleanup_still_runs_without_ffmpeg(self):
         first = self.root / "Movie" / "episode.mkv"
@@ -138,11 +190,33 @@ class DuplicateScannerTests(unittest.TestCase):
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
-            result = scan(self.root / "Movie")
+            result = scan(self.root / "Movie", self.root / "history.json")
 
         self.assertEqual(1, result)
         self.assertTrue(first.exists())
         self.assertFalse(duplicate.exists())
+
+    def test_sample_match_still_requires_full_hash_match(self):
+        first = self.root / "Movie" / "episode.mkv"
+        second = self.root / "Movie" / "episode-1.mkv"
+        first.parent.mkdir(parents=True)
+        first.write_bytes(b"a" * (1024 * 1024))
+        second_content = bytearray(first.read_bytes())
+        second_content[100_000] = ord("b")
+        second.write_bytes(second_content)
+
+        with (
+            patch("duplicate_scanner.shutil.which", return_value=None),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()),
+        ):
+            result = scan(self.root / "Movie", self.root / "history.json")
+
+        self.assertEqual(1, result)
+        self.assertTrue(first.exists())
+        self.assertTrue(second.exists())
+        self.assertIn("Full SHA-256 verification", output.getvalue())
+        self.assertNotIn("Found 1 exact SHA-256 duplicate", output.getvalue())
 
 
 if __name__ == "__main__":
