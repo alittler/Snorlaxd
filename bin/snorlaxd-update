@@ -2,8 +2,8 @@
 set -euo pipefail
 
 readonly REPOSITORY="alittler/Snorlaxd"
-readonly API_URL="https://api.github.com/repos/${REPOSITORY}/commits/main"
-readonly RAW_INSTALLER_URL="https://raw.githubusercontent.com/${REPOSITORY}/main/install.sh"
+readonly RELEASE_API_URL="https://api.github.com/repos/${REPOSITORY}/releases/latest"
+readonly MAIN_VERSION_API_URL="https://api.github.com/repos/${REPOSITORY}/commits/main"
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 APP_INSTALL_DIR="${SNORLAXD_INSTALL_DIR:-/opt/snorlaxd}"
@@ -18,6 +18,8 @@ VERSION_STATUS_ONLY=0
 TEMP_DIR=""
 LINUX_UPDATE_COMPLETED=0
 LINUX_UPDATED_COUNT_KNOWN=1
+LATEST_VERSION=""
+LATEST_REF=""
 
 usage() {
     cat <<'USAGE'
@@ -26,9 +28,9 @@ Usage: snorlaxd-update [--automatic] [--check-only|--count-only|--version-status
 Automatic runs honor SNORLAXD_AUTO_UPDATE in config.env and are restricted to
 Snorlaxd updates. --check-only reports GitHub status without installing;
 --count-only prints 0 when current or 1 when a Snorlaxd update is available.
---version-status prints the installed and latest commit IDs without installing.
+--version-status prints the installed and latest Snorlaxd versions without installing.
 Manual runs require root; the default scope is Snorlaxd only.
-Use --force to reinstall it even when its commit is already installed.
+Use --force to reinstall it even when its version is already installed.
 USAGE
 }
 
@@ -122,16 +124,47 @@ on_exit() {
 trap on_exit EXIT
 
 fetch_latest_version() {
-    local version
-    version=$(curl -fsSL --retry 2 --connect-timeout 10 \
-        -H "Accept: application/vnd.github+json" "$API_URL" |
-        sed -nE 's/^[[:space:]]*"sha": "([[:xdigit:]]{40})",?$/\1/p' |
-        head -n 1)
-    if [[ ! "$version" =~ ^[[:xdigit:]]{40}$ ]]; then
-        echo "Could not read the latest Snorlaxd commit from GitHub." >&2
+    local release_metadata release_status tag_name commit
+    release_metadata="$(mktemp)"
+    if ! release_status="$(curl -sS --retry 2 --connect-timeout 10 \
+        -H "Accept: application/vnd.github+json" \
+        -o "$release_metadata" -w "%{http_code}" "$RELEASE_API_URL")"; then
+        rm -f -- "$release_metadata"
+        echo "Could not check for the latest Snorlaxd release." >&2
         return 1
     fi
-    printf '%s' "$version"
+
+    case "$release_status" in
+        200)
+            tag_name="$(sed -nE 's/^[[:space:]]*"tag_name":[[:space:]]*"([^"]+)",?$/\1/p' \
+                "$release_metadata" | head -n 1)"
+            rm -f -- "$release_metadata"
+            if [[ ! "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "The latest Snorlaxd release has an invalid semantic version tag." >&2
+                return 1
+            fi
+            LATEST_VERSION="$tag_name"
+            LATEST_REF="$tag_name"
+            ;;
+        404)
+            rm -f -- "$release_metadata"
+            commit="$(curl -fsSL --retry 2 --connect-timeout 10 \
+                -H "Accept: application/vnd.github+json" "$MAIN_VERSION_API_URL" |
+                sed -nE 's/^[[:space:]]*"sha": "([[:xdigit:]]{40})",?$/\1/p' |
+                head -n 1)"
+            if [[ ! "$commit" =~ ^[[:xdigit:]]{40}$ ]]; then
+                echo "Could not read the latest Snorlaxd commit from GitHub." >&2
+                return 1
+            fi
+            LATEST_VERSION="dev-${commit:0:12}"
+            LATEST_REF="$commit"
+            ;;
+        *)
+            rm -f -- "$release_metadata"
+            echo "GitHub returned HTTP ${release_status} while checking Snorlaxd releases." >&2
+            return 1
+            ;;
+    esac
 }
 
 update_snorlaxd() {
@@ -139,9 +172,14 @@ update_snorlaxd() {
     local current_version="unknown"
     local version_file="${APP_INSTALL_DIR}/VERSION"
     [[ -f "$version_file" ]] && current_version="$(<"$version_file")"
+    if [[ "$current_version" =~ ^[[:xdigit:]]{40}$ ]]; then
+        current_version="dev-${current_version:0:12}"
+    fi
 
-    local latest_version
-    latest_version=$(fetch_latest_version)
+    if ! fetch_latest_version; then
+        return 1
+    fi
+    local latest_version="$LATEST_VERSION"
     if ((VERSION_STATUS_ONLY)); then
         printf '%s %s\n' "$current_version" "$latest_version"
         return 0
@@ -156,15 +194,15 @@ update_snorlaxd() {
     fi
     if ((CHECK_ONLY)); then
         if [[ "$current_version" == "$latest_version" ]]; then
-            echo "Snorlaxd is current (${latest_version:0:12})."
+            echo "Snorlaxd is current (${latest_version})."
         else
-            echo "Snorlaxd update available: installed ${current_version:0:12}, latest ${latest_version:0:12}."
-            send_notification "Snorlaxd update available: installed ${current_version:0:12}, latest ${latest_version:0:12}. Use the Software Updates menu to install it."
+            echo "Snorlaxd update available: installed ${current_version}, latest ${latest_version}."
+            send_notification "Snorlaxd update available: installed ${current_version}, latest ${latest_version}. Use the Software Updates menu to install it."
         fi
         return 0
     fi
     if [[ "$current_version" == "$latest_version" && "$FORCE" -eq 0 ]]; then
-        echo "Snorlaxd is already current (${latest_version:0:12})."
+        echo "Snorlaxd is already current (${latest_version})."
         return 0
     fi
 
@@ -176,8 +214,12 @@ update_snorlaxd() {
     }
 
     TEMP_DIR=$(mktemp -d)
-    curl -fsSL --retry 2 --connect-timeout 10 "$RAW_INSTALLER_URL" -o "${TEMP_DIR}/install.sh"
-    bash "${TEMP_DIR}/install.sh" \
+    local raw_installer_url
+    raw_installer_url="https://raw.githubusercontent.com/${REPOSITORY}/${LATEST_REF}/install.sh"
+    curl -fsSL --retry 2 --connect-timeout 10 "$raw_installer_url" -o "${TEMP_DIR}/install.sh"
+    SNORLAXD_SOURCE_REF="$LATEST_REF" \
+    SNORLAXD_SOURCE_VERSION="$LATEST_VERSION" \
+        bash "${TEMP_DIR}/install.sh" \
         --install-dir "$APP_INSTALL_DIR" \
         --state-dir "$APP_STATE_DIR" \
         --user "$service_user"
@@ -185,7 +227,7 @@ update_snorlaxd() {
     TEMP_DIR=""
 
     UPDATED=1
-    echo "Snorlaxd installed at commit $(<"$version_file")."
+    echo "Snorlaxd installed at version $(<"$version_file")."
 }
 
 update_linux_packages() {
@@ -244,7 +286,7 @@ if ((UPDATED)); then
     if command -v systemctl >/dev/null 2>&1; then
         systemctl try-restart snorlaxd.service
     fi
-    send_notification "Snorlaxd updated to commit $(<"${APP_INSTALL_DIR}/VERSION")."
+    send_notification "Snorlaxd updated to version $(<"${APP_INSTALL_DIR}/VERSION")."
 fi
 if ((LINUX_UPDATE_COMPLETED)); then
     if ((LINUX_UPDATED_COUNT_KNOWN)); then

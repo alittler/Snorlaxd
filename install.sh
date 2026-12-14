@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly ARCHIVE_URL="https://codeload.github.com/alittler/Snorlaxd/tar.gz/refs/heads/main"
-readonly VERSION_API_URL="https://api.github.com/repos/alittler/Snorlaxd/commits/main"
+readonly REPOSITORY="alittler/Snorlaxd"
+readonly RELEASE_API_URL="https://api.github.com/repos/${REPOSITORY}/releases/latest"
+readonly MAIN_ARCHIVE_URL="https://codeload.github.com/${REPOSITORY}/tar.gz/refs/heads/main"
+readonly MAIN_VERSION_API_URL="https://api.github.com/repos/${REPOSITORY}/commits/main"
 
 INSTALL_DIR="${SNORLAXD_INSTALL_DIR:-/opt/snorlaxd}"
 STATE_DIR="${SNORLAXD_STATE_DIR:-/var/lib/snorlaxd}"
@@ -11,6 +13,8 @@ SERVICE_USER="${SUDO_USER:-$(id -un)}"
 INSTALL_SERVICE=1
 SOURCE_DIR=""
 TEMP_DIR=""
+SOURCE_REF="${SNORLAXD_SOURCE_REF:-}"
+SOURCE_VERSION="${SNORLAXD_SOURCE_VERSION:-}"
 
 usage() {
     cat <<'USAGE'
@@ -76,8 +80,67 @@ if [[ -z "$SOURCE_DIR" ]]; then
     command -v tar >/dev/null 2>&1 || { echo "tar is required to unpack Snorlaxd." >&2; exit 1; }
     TEMP_DIR="$(mktemp -d)"
     mkdir "$TEMP_DIR/source"
-    echo "Downloading Snorlaxd source from GitHub..."
-    curl -fsSL "$ARCHIVE_URL" -o "$TEMP_DIR/source.tar.gz"
+    if [[ -z "$SOURCE_REF" ]]; then
+        release_metadata="${TEMP_DIR}/release.json"
+        if ! release_status="$(curl -sS --retry 2 --connect-timeout 10 \
+            -H "Accept: application/vnd.github+json" \
+            -o "$release_metadata" -w "%{http_code}" "$RELEASE_API_URL")"; then
+            echo "Could not check for the latest Snorlaxd release." >&2
+            exit 1
+        fi
+        case "$release_status" in
+            200)
+                SOURCE_REF="$(sed -nE 's/^[[:space:]]*"tag_name":[[:space:]]*"([^"]+)",?$/\1/p' \
+                    "$release_metadata" | head -n 1)"
+                if [[ ! "$SOURCE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    echo "The latest Snorlaxd release has an invalid semantic version tag." >&2
+                    exit 1
+                fi
+                SOURCE_VERSION="$SOURCE_REF"
+                ;;
+            404)
+                SOURCE_REF="$(curl -fsSL --retry 2 --connect-timeout 10 \
+                    -H "Accept: application/vnd.github+json" "$MAIN_VERSION_API_URL" |
+                    sed -nE 's/^[[:space:]]*"sha": "([[:xdigit:]]{40})",?$/\1/p' |
+                    head -n 1)"
+                if [[ ! "$SOURCE_REF" =~ ^[[:xdigit:]]{40}$ ]]; then
+                    echo "Could not read the latest Snorlaxd commit from GitHub." >&2
+                    exit 1
+                fi
+                SOURCE_VERSION="dev-${SOURCE_REF:0:12}"
+                ;;
+            *)
+                echo "GitHub returned HTTP ${release_status} while checking Snorlaxd releases." >&2
+                exit 1
+                ;;
+        esac
+    fi
+
+    case "$SOURCE_REF" in
+        main) source_archive_url="$MAIN_ARCHIVE_URL" ;;
+        v[0-9]*)
+            if [[ ! "$SOURCE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||
+                "$SOURCE_VERSION" != "$SOURCE_REF" ]]; then
+                echo "Invalid Snorlaxd release source version." >&2
+                exit 1
+            fi
+            source_archive_url="https://codeload.github.com/${REPOSITORY}/tar.gz/refs/tags/${SOURCE_REF}"
+            ;;
+        [[:xdigit:]]*)
+            if [[ ! "$SOURCE_REF" =~ ^[[:xdigit:]]{40}$ ||
+                "$SOURCE_VERSION" != "dev-${SOURCE_REF:0:12}" ]]; then
+                echo "Invalid Snorlaxd development source reference." >&2
+                exit 1
+            fi
+            source_archive_url="https://codeload.github.com/${REPOSITORY}/tar.gz/${SOURCE_REF}"
+            ;;
+        *)
+            echo "Invalid Snorlaxd source reference: ${SOURCE_REF}" >&2
+            exit 1
+            ;;
+    esac
+    echo "Downloading Snorlaxd ${SOURCE_VERSION} from GitHub..."
+    curl -fsSL --retry 2 --connect-timeout 10 "$source_archive_url" -o "$TEMP_DIR/source.tar.gz"
     tar -xzf "$TEMP_DIR/source.tar.gz" --strip-components=1 -C "$TEMP_DIR/source"
     SOURCE_DIR="$TEMP_DIR/source"
 fi
@@ -101,17 +164,25 @@ for required_command in install id realpath curl; do
     }
 done
 
-if command -v git >/dev/null 2>&1 && git -C "$SOURCE_DIR" rev-parse --verify HEAD >/dev/null 2>&1 &&
-    [[ -z "$(git -C "$SOURCE_DIR" status --porcelain)" ]]; then
-    SOURCE_VERSION="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
-else
-    SOURCE_VERSION="$(curl -fsSL --retry 2 --connect-timeout 10 \
-        -H "Accept: application/vnd.github+json" "$VERSION_API_URL" |
-        sed -nE 's/^[[:space:]]*"sha": "([[:xdigit:]]{40})",?$/\1/p' |
-        head -n 1)"
+if [[ -z "$SOURCE_VERSION" ]]; then
+    if command -v git >/dev/null 2>&1 &&
+        source_commit="$(git -C "$SOURCE_DIR" rev-parse --verify HEAD 2>/dev/null)"; then
+        source_short="${source_commit:0:12}"
+        if [[ -z "$(git -C "$SOURCE_DIR" status --porcelain)" ]] &&
+            source_tag="$(git -C "$SOURCE_DIR" describe --tags --exact-match HEAD 2>/dev/null)" &&
+            [[ "$source_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            SOURCE_VERSION="$source_tag"
+        else
+            SOURCE_VERSION="dev-${source_short}"
+            [[ -z "$(git -C "$SOURCE_DIR" status --porcelain)" ]] ||
+                SOURCE_VERSION+="-dirty"
+        fi
+    else
+        SOURCE_VERSION="dev-unknown"
+    fi
 fi
-if [[ ! "$SOURCE_VERSION" =~ ^[[:xdigit:]]{40}$ ]]; then
-    echo "Could not determine the Snorlaxd source version from GitHub." >&2
+if [[ ! "$SOURCE_VERSION" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dev-[[:xdigit:]]{12}(-dirty)?|dev-unknown)$ ]]; then
+    echo "Could not determine a valid Snorlaxd release or development version." >&2
     exit 1
 fi
 
@@ -160,7 +231,7 @@ if ((INSTALL_SERVICE)); then
     fi
 fi
 missing_runtime=()
-for runtime_command in curl filebot jq python3 ffprobe smartctl; do
+for runtime_command in curl filebot jq python3 ffprobe ffmpeg smartctl; do
     command -v "$runtime_command" >/dev/null 2>&1 || missing_runtime+=("$runtime_command")
 done
 if ((${#missing_runtime[@]})); then
@@ -291,6 +362,7 @@ fi
 
 echo
 echo "Installation complete."
+echo "Installed Snorlaxd version: ${SOURCE_VERSION}"
 echo "Review the server-specific settings in $STATE_DIR/config.env before starting Snorlaxd."
 if ((INSTALL_SERVICE)); then
     echo "Daily Snorlaxd updates follow SNORLAXD_AUTO_UPDATE in $STATE_DIR/config.env."

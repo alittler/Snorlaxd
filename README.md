@@ -12,6 +12,15 @@ Run this on the server:
 curl -fsSL https://raw.githubusercontent.com/alittler/Snorlaxd/main/install.sh | bash
 ```
 
+The installer installs the latest published semantic-version release. Before
+the first release exists, it installs the latest `main` commit and labels it
+`dev-<commit>`. The planned first release is `v0.1.0`. Published releases use
+Git tags such as `v0.1.0`; create a GitHub Release with that tag to publish a
+numbered version. After the first release, installs and updates follow the
+latest published release rather than untagged `main` changes. Increment the
+patch number for fixes, the minor number for backward-compatible features, and
+the major number for breaking changes.
+
 The installer downloads the matching source archive, checks the platform and
 required commands, then uses `sudo` when system directories need elevated
 permissions. If `inotifywait` is missing, it runs `apt-get update` and installs
@@ -22,10 +31,11 @@ the systemd service, but does not start it automatically. Daily Snorlaxd
 update checks are enabled by default; Linux package upgrades are not automatic.
 
 Install other runtime tools separately as needed: FileBot for sorting, `curl`
-and `jq` for qBittorrent/media-server API actions, and Python 3 with `requests`
-and `ffprobe` for subtitle audits. `smartmontools` enables optional SMART disk
-health reporting. The installer reports missing optional tools; it does not
-install those packages or FileBot.
+and `jq` for qBittorrent/media-server API actions, Python 3 with `requests` and
+`ffprobe` for subtitle audits, and `ffmpeg` plus `ffprobe` for finding re-encoded
+copies during duplicate scans. SHA-256 duplicate detection does not need FFmpeg.
+`smartmontools` enables optional SMART disk health reporting. The installer
+reports missing optional tools; it does not install those packages or FileBot.
 
 ## Updates and notifications
 
@@ -33,16 +43,16 @@ The main menu's **Mounted Drives & Pipeline** section shows the detected Linux
 distribution. The **Software Updates** section shows the number of available
 Linux package updates and whether a Snorlaxd update is available. The Snorlaxd
 count checks GitHub without installing anything. The Software Updates page
-shows the installed abbreviated commit ID, last-updated time, daily
-auto-update state, and update counts. The status bar shows Snorlaxd update
-availability. Linux package updates use apt on
+shows the installed release version (or development commit label), last-updated
+time, daily auto-update state, and update counts. The status bar shows Snorlaxd
+update availability. Linux package updates use apt on
 Debian/Ubuntu, dnf or yum on Fedora/RHEL-family distributions, pacman on Arch,
 apk on Alpine, and zypper on openSUSE. They run only when explicitly requested;
 the updater does not reboot the server. Linux and combined updates can be
 launched as a systemd background job from the menu, so they continue if the
 terminal closes; the menu prints a
 `journalctl` command for following the job's output. A separate boot-time check
-compares the installed commit hash to GitHub and reports available Snorlaxd
+compares the installed release version to GitHub and reports available Snorlaxd
 updates without installing them. You can also run that check from the Software
 Updates menu.
 
@@ -50,6 +60,12 @@ The qBittorrent Downloads submenu contains options to add an HTTP(S) torrent
 URL or magnet link and to download a test torrent. Library & Folder Maintenance
 contains the option to permanently clear the configured Finished folder; it
 requires typing the full folder path to confirm, and the folder itself is kept.
+It also scans the configured Movies or TV Shows folder for duplicate videos:
+exact SHA-256 copies can be removed in one confirmed batch, while likely
+re-encoded copies are presented for individual review. The scan uses sampled
+video frames to find possible matches with different sizes or resolutions; it
+does not automatically delete those. Plex and Jellyfin library refreshes are
+triggered after the scan.
 FileBot's processed-history exclude list prevents recopying items, and the sort
 output reports when items are kept out of the copy for that reason.
 NTFY alerts are sent when a live sort successfully moves or copies items; dry

@@ -27,6 +27,7 @@ QBT_MODULE="${APP_DIR}/modules/qbt-module.sh"
 BACKUP_MODULE="${APP_DIR}/modules/backup-module.sh"
 BACKUP_ENGINE="${APP_DIR}/modules/backup-engine.sh"
 SUB_SCANNER="${APP_DIR}/modules/sub_scanner.py"
+DUPLICATE_SCANNER="${APP_DIR}/modules/duplicate_scanner.py"
 UNDO_SCRIPT="${APP_DIR}/modules/undo_renames.sh"
 LINUX_UPDATES_MODULE="${APP_DIR}/modules/linux-updates.sh"
 HEALTH_CHECKS_MODULE="${APP_DIR}/modules/health-checks.sh"
@@ -180,28 +181,69 @@ get_watcher_enabled_status() {
 LINUX_PACKAGE_UPDATE_STATUS=""
 SNORLAXD_UPDATE_COUNT=""
 SNORLAXD_UPDATE_VERSION_STATUS=""
+SNORLAXD_CURRENT_VERSION=""
+SNORLAXD_LATEST_VERSION=""
+
+get_local_snorlaxd_version() {
+    local version_file="${APP_DIR}/VERSION"
+    local installed_version=""
+    if [[ -r "$version_file" ]]; then
+        installed_version="$(<"$version_file")"
+        if [[ "$installed_version" =~ ^[[:xdigit:]]{40}$ ]]; then
+            printf 'dev-%s\n' "${installed_version:0:12}"
+        else
+            printf '%s\n' "$installed_version"
+        fi
+        return
+    fi
+    if [[ "${SNORLAXD_PREVIEW_MODE:-false}" == "true" ]]; then
+        printf 'preview\n'
+        return
+    fi
+    if command -v git >/dev/null 2>&1 &&
+        git -C "$APP_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+        local source_tag source_commit
+        source_tag="$(git -C "$APP_DIR" describe --tags --exact-match HEAD 2>/dev/null || true)"
+        if [[ "$source_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+            [[ -z "$(git -C "$APP_DIR" status --porcelain)" ]]; then
+            printf '%s\n' "$source_tag"
+            return
+        fi
+        source_commit="$(git -C "$APP_DIR" rev-parse --short=12 HEAD 2>/dev/null || true)"
+        if [[ -n "$source_commit" ]]; then
+            printf 'dev-%s' "$source_commit"
+            [[ -z "$(git -C "$APP_DIR" status --porcelain)" ]] || printf '%s' '-dirty'
+            printf '\n'
+            return
+        fi
+    fi
+    printf 'unknown\n'
+}
 
 get_snorlaxd_update_status() {
     if [[ -n "$SNORLAXD_UPDATE_VERSION_STATUS" ]]; then
         return
     fi
 
+    SNORLAXD_CURRENT_VERSION="$(get_local_snorlaxd_version)"
+    SNORLAXD_UPDATE_VERSION_STATUS="$SNORLAXD_CURRENT_VERSION"
+    SNORLAXD_UPDATE_COUNT="?"
     local update_runner="${SNORLAXD_UPDATE_COMMAND:-${APP_DIR}/bin/snorlaxd-update}"
-    local version_pair version_pattern='^(unknown|[[:xdigit:]]{40})[[:space:]]+([[:xdigit:]]{40})$'
+    local version_pair
+    local version_pattern='^((v[0-9]+\.[0-9]+\.[0-9]+)|(dev-[[:xdigit:]]{12}(-dirty)?|dev-unknown|unknown))[[:space:]]+((v[0-9]+\.[0-9]+\.[0-9]+)|(dev-[[:xdigit:]]{12}|unknown))$'
     if [[ ! -x "$update_runner" ]]; then
-        SNORLAXD_UPDATE_COUNT="?"
-        SNORLAXD_UPDATE_VERSION_STATUS="check failed"
+        SNORLAXD_LATEST_VERSION="check failed"
     elif version_pair=$("$update_runner" --version-status --snorlaxd-only) && [[ "$version_pair" =~ $version_pattern ]]; then
-        local installed_version="${BASH_REMATCH[1]}" latest_version="${BASH_REMATCH[2]}"
-        SNORLAXD_UPDATE_VERSION_STATUS="${installed_version:0:12}"
-        if [[ "$installed_version" == "$latest_version" ]]; then
+        SNORLAXD_CURRENT_VERSION="${BASH_REMATCH[1]}"
+        SNORLAXD_UPDATE_VERSION_STATUS="$SNORLAXD_CURRENT_VERSION"
+        SNORLAXD_LATEST_VERSION="${BASH_REMATCH[5]}"
+        if [[ "$SNORLAXD_CURRENT_VERSION" == "$SNORLAXD_LATEST_VERSION" ]]; then
             SNORLAXD_UPDATE_COUNT="0"
         else
             SNORLAXD_UPDATE_COUNT="1"
         fi
     else
-        SNORLAXD_UPDATE_COUNT="?"
-        SNORLAXD_UPDATE_VERSION_STATUS="check failed"
+        SNORLAXD_LATEST_VERSION="check failed"
     fi
 }
 
@@ -336,9 +378,9 @@ show_main_header() {
         root_color="$RE"
     fi
 
-    local -a row_labels=("Target Host" "Root")
-    local -a row_values=("$qbt_display" "$root_status")
-    local -a row_colors=("$CY" "$root_color")
+    local -a row_labels=("Target Host" "Root" "Snorlaxd version")
+    local -a row_values=("$qbt_display" "$root_status" "${SNORLAXD_CURRENT_VERSION:-unknown}")
+    local -a row_colors=("$CY" "$root_color" "$CY")
     local drive_used_percent
     if [[ -n "$discovery_error" ]]; then
         row_labels+=("Mount discovery")
@@ -631,7 +673,7 @@ run_undo_renames() {
 refresh_jellyfin_library() {
     if [[ -z "${JELLYFIN_HOST:-}" || -z "${JELLYFIN_API_KEY:-}" ]]; then
         warn "Jellyfin host or API key not set in config.env; skipping Jellyfin refresh."
-        return 1
+        return 0
     fi
     local jf_url
     jf_url=$(build_base_url "$JELLYFIN_HOST" "${JELLYFIN_PORT:-8096}")
@@ -642,15 +684,17 @@ refresh_jellyfin_library() {
 
     if [[ "$code" == "200" || "$code" == "204" ]]; then
         ok "Jellyfin library refresh triggered (HTTP ${code})."
+        return 0
     else
         fail "Jellyfin library refresh failed at ${jf_url}/Library/Refresh (HTTP ${code})."
+        return 1
     fi
 }
 
 refresh_plex_library() {
     if [[ -z "${PLEX_HOST:-}" || -z "${PLEX_TOKEN:-}" ]]; then
         warn "Plex host or token not set in config.env; skipping Plex refresh."
-        return 1
+        return 0
     fi
     local plex_url
     plex_url=$(build_base_url "$PLEX_HOST" "${PLEX_PORT:-32400}")
@@ -660,16 +704,33 @@ refresh_plex_library() {
 
     if [[ "$code" == "200" || "$code" == "204" ]]; then
         ok "Plex library refresh triggered (HTTP ${code})."
+        return 0
     else
         fail "Plex library refresh failed at ${plex_url} (HTTP ${code})."
+        return 1
     fi
 }
 
 refresh_media_servers() {
     info "Triggering media server library scans..."
-    refresh_plex_library
-    refresh_jellyfin_library
+    local refresh_status=0
+    refresh_plex_library || refresh_status=1
+    refresh_jellyfin_library || refresh_status=1
     pause
+    return "$refresh_status"
+}
+
+run_duplicate_scan() {
+    local media_dir="$1"
+    if [[ ! -f "$DUPLICATE_SCANNER" ]]; then
+        fail "Missing duplicate scanner at ${DUPLICATE_SCANNER}."
+        return 1
+    fi
+
+    local scan_status=0 refresh_status=0
+    python3 "$DUPLICATE_SCANNER" "$media_dir" || scan_status=$?
+    refresh_media_servers || refresh_status=$?
+    ((scan_status == 0 && refresh_status == 0))
 }
 
 # ==============================================================================
@@ -819,6 +880,8 @@ menu_library_tools() {
         echo -e "   ${CY}[1]${N} Audit & Fetch Missing Subtitles"
         echo -e "   ${CY}[2]${N} Undo Previous FileBot Rename"
         echo -e "   ${CY}[3]${N} Clear Finished folder contents (permanent)"
+        echo -e "   ${CY}[4]${N} Scan Movies for Duplicate Files"
+        echo -e "   ${CY}[5]${N} Scan TV Shows for Duplicate Files"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         show_last_action
@@ -831,6 +894,8 @@ menu_library_tools() {
             1) run_tracked_action "[04.1] Subtitle audit" run_subtitle_audit ;;
             2) run_tracked_action "[04.2] Undo rename" run_undo_renames ;;
             3) run_tracked_action "[04.3] Clear Finished folder" clear_finished_folder ;;
+            4) run_tracked_action "[04.4] Scan Movies for duplicates" run_duplicate_scan "$MOVIES_OUT" ;;
+            5) run_tracked_action "[04.5] Scan TV Shows for duplicates" run_duplicate_scan "$TV_OUT" ;;
             0|"") return 0 ;;
             *) warn "Invalid selection." ; sleep 1 ;;
         esac
@@ -1161,7 +1226,7 @@ menu_updates() {
     while true; do
         print_header
         local installed_update_display=""
-        if [[ "$SNORLAXD_UPDATE_VERSION_STATUS" =~ ^[[:xdigit:]]{12}$ ]]; then
+        if [[ "$SNORLAXD_UPDATE_VERSION_STATUS" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dev-[[:xdigit:]]{12}(-dirty)?|dev-unknown|unknown|preview)$ ]]; then
             installed_update_display=" (${SNORLAXD_UPDATE_VERSION_STATUS})"
         fi
         local script_last_run="Never"

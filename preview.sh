@@ -31,10 +31,12 @@ preview_files=(
     bin/snorlaxd
     bin/snorlaxd-update
     bin/snorlaxd-backup
+    install.sh
     modules/mounts-module.sh
     modules/linux-updates.sh
     modules/qbt-module.sh
     modules/health-checks.sh
+    modules/duplicate_scanner.py
 )
 if ! PREVIEW_SOURCE_FINGERPRINT="$(
     for preview_file in "${preview_files[@]}"; do
