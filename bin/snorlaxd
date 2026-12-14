@@ -722,12 +722,18 @@ refresh_media_servers() {
 
 run_media_validation() {
     local media_dir="$1"
+    local result=0
     if [[ ! -f "$MEDIA_VALIDATOR" ]]; then
         fail "Missing media validator at ${MEDIA_VALIDATOR}."
-        return 1
+        result=1
+    elif python3 "$MEDIA_VALIDATOR" "$media_dir"; then
+        :
+    else
+        result=$?
     fi
 
-    python3 "$MEDIA_VALIDATOR" "$media_dir"
+    pause
+    return "$result"
 }
 
 # ==============================================================================
