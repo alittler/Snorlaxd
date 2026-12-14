@@ -62,8 +62,11 @@ contains the option to permanently clear the configured Finished folder; it
 requires typing the full folder path to confirm, and the folder itself is kept.
 It also scans the configured Movies or TV Shows folder for duplicate videos:
 files in the same folder are compared using duration and sampled video frames.
-Possible matches show dimensions, frame rate, and file size for individual
-review; the scanner does not automatically delete files based on metadata.
+New or changed files are checked with ffprobe first; unreadable files or
+invalid metadata are reported and excluded from matching. This checks file
+access and container metadata, not every encoded packet. Possible matches show
+dimensions, frame rate, and file size for individual review; the scanner does
+not automatically delete files based on metadata.
 Plex and Jellyfin library refreshes are triggered after the scan. Scan history
 is stored at `/var/lib/snorlaxd/duplicate-scan-history.json`, grouped by media
 folder and date, and records scanned paths, file metadata, and deletion

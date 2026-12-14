@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 VIDEO_EXTENSIONS = {
@@ -27,6 +28,8 @@ FINGERPRINT_HEIGHT = 8
 MAX_FRAME_HASH_DISTANCE = 8
 MIN_MATCHING_FRAME_RATIO = 0.875
 COPY_SUFFIX = re.compile(r"(?:[- _]\d+|\s*\(\d+\))$")
+FFMPEG_TIMEOUT_SECONDS = 60
+FRAME_FINGERPRINT_TIMEOUT_SECONDS = 120
 
 
 class ScanError(Exception):
@@ -351,7 +354,15 @@ def probe_media(path):
         "-of", "json", str(path),
     ]
     try:
-        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=FFMPEG_TIMEOUT_SECONDS,
+        )
+        if getattr(result, "stderr", "").strip():
+            raise ScanError(f"ffprobe reported an error: {result.stderr.strip()}")
         metadata = json.loads(result.stdout)
         stream = metadata["streams"][0]
         duration = float(metadata["format"]["duration"])
@@ -371,6 +382,7 @@ def probe_media(path):
                 break
     except (
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
         OSError,
         KeyError,
         IndexError,
@@ -378,6 +390,8 @@ def probe_media(path):
         json.JSONDecodeError,
     ) as error:
         detail = getattr(error, "stderr", "") or str(error)
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace")
         raise ScanError(f"Could not read video metadata: {detail.strip()}") from error
     if (
         not math.isfinite(duration)
@@ -392,29 +406,51 @@ def probe_media(path):
 
 
 def frame_fingerprints(path, duration):
-    sample_rate = FINGERPRINT_SAMPLES / duration
-    filter_expression = (
-        f"fps={sample_rate:.12f},"
-        f"scale={FINGERPRINT_WIDTH}:{FINGERPRINT_HEIGHT}:flags=area,format=gray"
-    )
-    command = [
-        "ffmpeg", "-v", "error", "-i", str(path),
-        "-vf", filter_expression, "-frames:v", str(FINGERPRINT_SAMPLES),
-        "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
-    ]
-    try:
-        result = subprocess.run(command, check=True, capture_output=True)
-    except (subprocess.CalledProcessError, OSError) as error:
-        stderr = getattr(error, "stderr", b"") or b""
-        detail = stderr.decode("utf-8", errors="replace").strip()
-        raise ScanError(f"Could not fingerprint video frames: {detail or error}") from error
-
+    deadline = time.monotonic() + FRAME_FINGERPRINT_TIMEOUT_SECONDS
     frame_size = FINGERPRINT_WIDTH * FINGERPRINT_HEIGHT
     fingerprints = []
-    for offset in range(0, len(result.stdout), frame_size):
-        frame = result.stdout[offset:offset + frame_size]
+    for sample_index in range(FINGERPRINT_SAMPLES):
+        timestamp = duration * (sample_index + 0.5) / FINGERPRINT_SAMPLES
+        remaining_time = deadline - time.monotonic()
+        if remaining_time <= 0:
+            raise ScanError(
+                f"Sampling video frames exceeded {FRAME_FINGERPRINT_TIMEOUT_SECONDS} seconds."
+            )
+        print(
+            f"[ INFO ] Sampling frame {sample_index + 1}/{FINGERPRINT_SAMPLES} "
+            f"at {timestamp:.1f}s...",
+            flush=True,
+        )
+        command = [
+            "ffmpeg", "-v", "error", "-ss", f"{timestamp:.6f}", "-i", str(path),
+            "-map", "0:v:0", "-frames:v", "1",
+            "-vf",
+            f"scale={FINGERPRINT_WIDTH}:{FINGERPRINT_HEIGHT}:flags=area,format=gray",
+            "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                check=True,
+                capture_output=True,
+                timeout=min(FFMPEG_TIMEOUT_SECONDS, remaining_time),
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            stderr = getattr(error, "stderr", b"") or b""
+            if isinstance(stderr, bytes):
+                detail = stderr.decode("utf-8", errors="replace").strip()
+            else:
+                detail = stderr.strip()
+            if isinstance(error, subprocess.TimeoutExpired):
+                detail = detail or (
+                    f"timed out while sampling frame {sample_index + 1}/"
+                    f"{FINGERPRINT_SAMPLES}"
+                )
+            raise ScanError(f"Could not fingerprint video frames: {detail or error}") from error
+
+        frame = result.stdout
         if len(frame) != frame_size:
-            raise ScanError("ffmpeg returned an incomplete video frame.")
+            raise ScanError("ffmpeg did not return one complete sample frame.")
         fingerprint = 0
         for row in range(FINGERPRINT_HEIGHT):
             row_offset = row * FINGERPRINT_WIDTH
@@ -423,8 +459,6 @@ def frame_fingerprints(path, duration):
                 if frame[row_offset + column] > frame[row_offset + column + 1]:
                     fingerprint |= 1
         fingerprints.append(fingerprint)
-    if len(fingerprints) < 4:
-        raise ScanError("ffmpeg could not extract enough sample frames.")
     return tuple(fingerprints)
 
 
@@ -434,10 +468,8 @@ def prepare_near_duplicate_candidates(files):
         by_directory[media_file.path.parent].append(media_file)
 
     prepared = []
+    validation_failures = 0
     for directory_files in by_directory.values():
-        if len(directory_files) < 2:
-            prepared.extend(directory_files)
-            continue
         metadata = {}
         for media_file in directory_files:
             if (
@@ -458,7 +490,11 @@ def prepare_near_duplicate_candidates(files):
                     frame_rate=frame_rate,
                 )
             except ScanError as error:
-                print(f"[ WARN ] {media_file.path}: {error}", file=sys.stderr)
+                print(
+                    f"[ ERROR ] Could not validate {media_file.path}: {error}",
+                    file=sys.stderr,
+                )
+                validation_failures += 1
 
         fingerprint_cache = {}
         for first_index, first in enumerate(directory_files):
@@ -490,7 +526,7 @@ def prepare_near_duplicate_candidates(files):
             fingerprints = fingerprint_cache.get(media_file.path, cached_fingerprints)
             if info is not None:
                 prepared.append(replace(info, fingerprints=fingerprints or ()))
-    return prepared
+    return prepared, validation_failures
 
 
 def display_path(path, root):
@@ -625,18 +661,20 @@ def scan(root, history_path=None):
     for media_file in files:
         by_directory[media_file.path.parent].append(media_file)
     has_comparison_pairs = any(len(group) > 1 for group in by_directory.values())
-    if has_comparison_pairs:
-        missing_tools = [
-            name for name in ("ffprobe", "ffmpeg")
-            if shutil.which(name) is None
-        ]
-        if missing_tools:
-            raise ScanError(
-                f"Missing {', '.join(missing_tools)}; property-based video comparison "
-                "requires FFmpeg."
-            )
+    needs_metadata_probe = any(
+        media_file.duration <= 0
+        or media_file.width <= 0
+        or media_file.height <= 0
+        for media_file in files
+    )
+    if needs_metadata_probe and shutil.which("ffprobe") is None:
+        raise ScanError("Missing ffprobe; media validation requires FFprobe.")
+    if has_comparison_pairs and shutil.which("ffmpeg") is None:
+        raise ScanError(
+            "Missing ffmpeg; property-based video comparison requires FFmpeg."
+        )
 
-    near_candidates = prepare_near_duplicate_candidates(files)
+    near_candidates, validation_failures = prepare_near_duplicate_candidates(files)
     prepared_by_path = {media_file.path: media_file for media_file in near_candidates}
     files = [prepared_by_path.get(media_file.path, media_file) for media_file in files]
     near_candidates = files
@@ -651,9 +689,10 @@ def scan(root, history_path=None):
     save_scan_history(history_path, history, root, files, outcomes, scanned_at)
     print(
         f"[ INFO ] Scan complete: {len(paths)} video file(s), "
-        f"{len(near_groups)} possible same-video group(s)."
+        f"{len(near_groups)} possible same-video group(s), "
+        f"{validation_failures} file(s) failed media validation."
     )
-    return 1 if deletion_failures else 0
+    return 1 if deletion_failures or validation_failures else 0
 
 
 def main():

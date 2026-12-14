@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules"))
 from duplicate_scanner import (
     ScanError,
     VideoFile,
+    frame_fingerprints,
     find_near_duplicate_groups,
     probe_media,
     scan,
@@ -97,6 +99,47 @@ class DuplicateScannerTests(unittest.TestCase):
 
         self.assertEqual((120.0, 1280, 720), (duration, width, height))
         self.assertAlmostEqual(30000 / 1001, frame_rate)
+
+    def test_probe_media_rejects_ffprobe_reported_errors(self):
+        metadata = {
+            "streams": [{"width": 1280, "height": 720, "avg_frame_rate": "24/1"}],
+            "format": {"duration": "120"},
+        }
+        with patch(
+            "duplicate_scanner.subprocess.run",
+            return_value=SimpleNamespace(
+                stdout=json.dumps(metadata),
+                stderr="Packet corrupt (stream = 0, dts = 42).",
+            ),
+        ):
+            with self.assertRaisesRegex(ScanError, "Packet corrupt"):
+                probe_media(Path("video.mkv"))
+
+    def test_frame_fingerprints_seek_to_evenly_spaced_samples(self):
+        frame = bytes(range(9 * 8))
+        with patch(
+            "duplicate_scanner.subprocess.run",
+            return_value=SimpleNamespace(stdout=frame),
+        ) as run:
+            fingerprints = frame_fingerprints(Path("video.mkv"), 120)
+
+        self.assertEqual(8, len(fingerprints))
+        self.assertEqual(8, run.call_count)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            ["7.500000", "22.500000", "37.500000", "52.500000",
+             "67.500000", "82.500000", "97.500000", "112.500000"],
+            [command[command.index("-ss") + 1] for command in commands],
+        )
+        self.assertTrue(all("-frames:v" in command for command in commands))
+
+    def test_frame_fingerprints_stop_when_ffmpeg_times_out(self):
+        with patch(
+            "duplicate_scanner.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("ffmpeg", 60),
+        ):
+            with self.assertRaisesRegex(ScanError, "timed out while sampling frame 1/8"):
+                frame_fingerprints(Path("video.mkv"), 120)
 
     def test_scan_reviews_matches_and_caches_metadata_without_sha(self):
         movie = self.root / "Movie" / "episode.mkv"
@@ -190,7 +233,10 @@ class DuplicateScannerTests(unittest.TestCase):
         second.write_bytes(b"same video data")
 
         with (
-            patch("duplicate_scanner.shutil.which", return_value=None),
+            patch(
+                "duplicate_scanner.shutil.which",
+                side_effect=lambda command: "/usr/bin/ffprobe" if command == "ffprobe" else None,
+            ),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -199,6 +245,26 @@ class DuplicateScannerTests(unittest.TestCase):
 
         self.assertTrue(first.exists())
         self.assertTrue(second.exists())
+
+    def test_scan_reports_unreadable_single_file_without_frame_comparison(self):
+        video = self.root / "Movie" / "incomplete.mkv"
+        video.parent.mkdir(parents=True)
+        video.write_bytes(b"partial video")
+
+        with (
+            patch("duplicate_scanner.shutil.which", return_value="/usr/bin/ffprobe"),
+            patch(
+                "duplicate_scanner.probe_media",
+                side_effect=ScanError("Invalid data found when processing input"),
+            ),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            result = scan(self.root / "Movie", self.root / "history.json")
+
+        self.assertEqual(1, result)
+        self.assertIn("incomplete.mkv", errors.getvalue())
+        self.assertIn("failed media validation", output.getvalue())
 
 
 if __name__ == "__main__":
