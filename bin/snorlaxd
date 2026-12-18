@@ -803,6 +803,19 @@ view_logs() {
 }
 
 edit_config() {
+    if command -v python3 >/dev/null 2>&1 && [ -f "${APP_DIR}/modules/config_form.py" ]; then
+        python3 "${APP_DIR}/modules/config_form.py" "$ENV_FILE"
+    else
+        warn "Paste-safe config form unavailable; opening nano."
+        "${EDITOR:-nano}" "$ENV_FILE"
+    fi
+    load_env
+    if [ -f "$ENV_FILE" ]; then
+        md5sum "$ENV_FILE" | awk '{print $1}' > "$CONFIG_MD5_FILE"
+    fi
+}
+
+edit_config_nano() {
     "${EDITOR:-nano}" "$ENV_FILE"
     load_env
     if [ -f "$ENV_FILE" ]; then
@@ -1046,10 +1059,11 @@ menu_config_backups() {
         print_header
         echo -e "  ${WH}11. CONFIGURATION & BACKUPS${N}"
         divider
-        echo -e "   ${CY}[1]${N} Edit config.env"
-        echo -e "   ${CY}[2]${N} Edit Exclude Lists"
-        echo -e "   ${CY}[3]${N} Run GFS backup now"
-        echo -e "   ${CY}[4]${N} List GFS backup snapshots"
+        echo -e "   ${CY}[1]${N} Edit config.env (paste-safe form)"
+        echo -e "   ${CY}[2]${N} Edit config.env in nano"
+        echo -e "   ${CY}[3]${N} Edit Exclude Lists"
+        echo -e "   ${CY}[4]${N} Run GFS backup now"
+        echo -e "   ${CY}[5]${N} List GFS backup snapshots"
         echo -e "   ${DI}[0] Back to Main Menu${N}"
         divider
         show_last_action
@@ -1059,9 +1073,10 @@ menu_config_backups() {
 
         case "$sub_choice" in
             1) run_tracked_action "[11.1] Edit config.env" edit_config ;;
-            2) run_tracked_action "[11.2] Edit exclude lists" edit_excludes ;;
-            3) run_tracked_action "[11.3] Run GFS backup" run_gfs_backup ;;
-            4) run_tracked_action "[11.4] List GFS backups" list_gfs_backups ;;
+            2) run_tracked_action "[11.2] Edit config.env in nano" edit_config_nano ;;
+            3) run_tracked_action "[11.3] Edit exclude lists" edit_excludes ;;
+            4) run_tracked_action "[11.4] Run GFS backup" run_gfs_backup ;;
+            5) run_tracked_action "[11.5] List GFS backups" list_gfs_backups ;;
             0|"") return 0 ;;
             *) warn "Invalid selection." ; sleep 1 ;;
         esac
